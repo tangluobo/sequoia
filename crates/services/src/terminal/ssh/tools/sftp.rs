@@ -91,11 +91,7 @@ pub(super) async fn execute(client: &SftpSession, operation: Operation) -> Resul
                     permissions: meta.permissions.unwrap_or(0),
                 });
             }
-            rows.sort_by(|a, b| {
-                b.directory
-                    .cmp(&a.directory)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
+            rows.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
             Ok(Output::Directory {
                 path,
                 entries: rows,

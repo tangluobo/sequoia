@@ -48,9 +48,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
+      - name: Import Apple Developer ID signing certificate
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: python3 scripts/notarize-macos.py
       - name: Linux native dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev unixodbc-dev libkrb5-dev libclang-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev unixodbc-dev libkrb5-dev libclang-dev dpkg-dev rpm
       - name: macOS ODBC driver manager
         if: runner.os == 'macOS'
         run: |
@@ -77,6 +86,11 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo xtask package --target ${{ matrix.target }} --no-build --installer
       - if: runner.os != 'Windows'
+        env:
+          MACOS_NOTARIZE: ${{ runner.os == 'macOS' && '1' || '0' }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: cargo xtask package --target ${{ matrix.target }} --no-build
       - name: Verify relocated macOS archives
         if: runner.os == 'macOS'
@@ -89,6 +103,7 @@ jobs:
           python3 scripts/bundle-macos.py --verify "$temp/zip"/tomato-*
           python3 scripts/bundle-macos.py --verify "$temp/tar"/tomato-*
           python3 scripts/verify-macos-renderer.py "$temp/zip"/tomato-*
+          python3 scripts/package-macos.py --verify dist/*.dmg
       - name: Resolve package platform
         id: package
         shell: bash
@@ -106,6 +121,18 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
             dist/*-setup.exe
+            dist/*.dmg
+            dist/*.deb
+            dist/*.rpm
+      - name: Remove temporary Apple signing keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGNING_KEYCHAIN: ${{ env.MACOS_SIGNING_KEYCHAIN }}
+        run: |
+          if [[ -n "$MACOS_SIGNING_KEYCHAIN" ]]; then
+            security delete-keychain "$MACOS_SIGNING_KEYCHAIN"
+          fi
   publish:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
@@ -131,5 +158,5 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
-          gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/SHA256SUMS.txt \
+          gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/*.dmg dist/*.deb dist/*.rpm dist/SHA256SUMS.txt \
             --draft --verify-tag --notes-file "$RUNNER_TEMP/release-notes.md"

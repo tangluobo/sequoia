@@ -43,22 +43,19 @@ pub(super) struct Dialog {
     focus: bool,
 }
 impl TomatoApp {
-    pub(super) fn prune_mongo_hosts(&mut self) {
-        let obsolete: Vec<_> = self
-            .mongo_hosts
+    pub(super) fn obsolete_mongo_hosts(
+        hosts: &HashMap<String, Host>,
+        connections: &ConnectionIndex<'_>,
+    ) -> Vec<String> {
+        hosts
             .keys()
             .filter(|id| {
-                !self
-                    .store
-                    .connections
-                    .iter()
-                    .any(|c| &c.id == *id && c.kind() == "MONGODB")
+                !connections
+                    .get(id.as_str())
+                    .is_some_and(|connection| connection.kind() == "MONGODB")
             })
             .cloned()
-            .collect();
-        for id in obsolete {
-            self.mongo_disconnect(&id);
-        }
+            .collect()
     }
     pub(super) fn mongo_open(&mut self, connection: Connection, refresh: bool) {
         let id = connection.id.clone();

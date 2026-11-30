@@ -143,6 +143,18 @@ impl Storage {
     ) -> Result<Self> {
         Self::connect_inner(connection, Some((jump, known))).await
     }
+    pub(crate) async fn reconnect(
+        &mut self,
+        context: super::super::object_copy::Context,
+    ) -> Result<()> {
+        let mut replacement = Self::connect(&self.connection)
+            .await?
+            .with_copy_context(context);
+        replacement.check().await?;
+        replacement.editors = std::mem::take(&mut self.editors);
+        *self = replacement;
+        Ok(())
+    }
     async fn connect_inner(
         connection: &Connection,
         jump: Option<(&Connection, PathBuf)>,

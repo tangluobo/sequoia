@@ -234,7 +234,7 @@ pub(super) async fn list(c: &Connection, route: Option<&route::Route>) -> Result
         ensure!(next != marker, "Bucket 分页标记未前进");
         marker = next;
     }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
     Ok(Output::Directory {
         path: "/".into(),
         entries,

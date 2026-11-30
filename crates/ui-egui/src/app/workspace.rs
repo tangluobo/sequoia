@@ -24,20 +24,35 @@ impl TomatoApp {
         {
             self.commit_tree_name(commit);
         }
-        self.backups.retain_connections(
-            &self
+        let (obsolete_mongo, obsolete_redis) = {
+            let connections: ConnectionIndex<'_> = self
                 .store
                 .connections
                 .iter()
-                .map(|connection| connection.id.as_str())
-                .collect(),
-        );
-        self.prune_local_trees();
-        self.prune_mongo_hosts();
-        self.prune_redis_hosts();
+                .map(|connection| (connection.id.as_str(), connection))
+                .collect();
+            self.backups
+                .retain_connections(|id| connections.contains_key(id));
+            Self::prune_local_trees(
+                &mut self.local_trees,
+                &mut self.collapsed,
+                &connections,
+            );
+            let obsolete_mongo = Self::obsolete_mongo_hosts(&self.mongo_hosts, &connections);
+            let obsolete_redis = Self::obsolete_redis_hosts(&self.redis_hosts, &connections);
+            self.ssh_hosts
+                .retain(|id, _| connections.contains_key(id.as_str()));
+            self.remote_hosts
+                .retain(|id, _| connections.contains_key(id.as_str()));
+            (obsolete_mongo, obsolete_redis)
+        };
+        for id in obsolete_mongo {
+            self.mongo_disconnect(&id);
+        }
+        for id in obsolete_redis {
+            self.redis_disconnect(&id);
+        }
         self.poll_ssh_tree(ctx);
-        self.remote_hosts
-            .retain(|id, _| self.store.connections.iter().any(|c| c.id == *id));
         self.ensure_query_trees();
         if let Some(ddns) = &self._ddns
             && let Some(notice) = ddns.take_notice()

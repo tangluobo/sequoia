@@ -10,22 +10,19 @@ pub(super) struct Host {
 }
 
 impl TomatoApp {
-    pub(super) fn prune_redis_hosts(&mut self) {
-        let ids: Vec<_> = self
-            .redis_hosts
+    pub(super) fn obsolete_redis_hosts(
+        hosts: &HashMap<String, Host>,
+        connections: &ConnectionIndex<'_>,
+    ) -> Vec<String> {
+        hosts
             .keys()
             .filter(|id| {
-                !self
-                    .store
-                    .connections
-                    .iter()
-                    .any(|c| &c.id == *id && c.kind() == "REDIS")
+                !connections
+                    .get(id.as_str())
+                    .is_some_and(|connection| connection.kind() == "REDIS")
             })
             .cloned()
-            .collect();
-        for id in ids {
-            self.redis_disconnect(&id);
-        }
+            .collect()
     }
     pub(super) fn redis_open(&mut self, connection: Connection, refresh: bool) {
         let id = connection.id.clone();

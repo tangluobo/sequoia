@@ -256,11 +256,7 @@ impl Storage {
                 permissions: 0,
             });
         }
-        entries.sort_by(|a, b| {
-            b.directory
-                .cmp(&a.directory)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
         Ok(Output::Directory {
             path: self.display(key.trim_matches('/')),
             entries,

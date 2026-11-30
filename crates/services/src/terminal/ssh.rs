@@ -353,9 +353,12 @@ async fn run(
     transfer_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut edit_timer = tokio::time::interval(Duration::from_secs(1));
     edit_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut health_timer = tokio::time::interval(Duration::from_secs(5));
+    health_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     events.set(Status::Ready);
     loop {
         tokio::select! {
+            _=health_timer.tick()=>ensure!(!contexts.session.is_closed(), "SSH/SFTP 连接已断开"),
             request=tools.requests.recv()=>if let Some(request)=request {
                 if jobs.len()>=4 {tools::request_reply(&tools.replies,request.id,request.response,Err(anyhow::anyhow!("最多同时执行四项 SSH 操作，请稍后重试"))).await;events.wake();}else{
                     let contexts=contexts.clone();let sender=tools.replies.clone();let notifier=events.notifier.clone();

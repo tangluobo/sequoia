@@ -231,6 +231,23 @@ fn main() -> Result<()> {
         {
             bail!("macOS runtime bundling failed");
         }
+        let output = dist.join(format!("{name}.dmg"));
+        let python = std::env::var_os("PYTHON").unwrap_or_else(|| "python3".into());
+        let mut command = Command::new(python);
+        command
+            .arg(root.join("scripts/package-macos.py"))
+            .arg("--stage")
+            .arg(&stage)
+            .arg("--output")
+            .arg(&output)
+            .current_dir(&root);
+        if matches!(std::env::var("MACOS_NOTARIZE").as_deref(), Ok("1")) {
+            command.arg("--notarize");
+        }
+        if !command.status()?.success() {
+            bail!("macOS DMG packaging or notarization failed");
+        }
+        checksum(&output)?;
     }
     let mut paths = Vec::new();
     collect(&stage, &mut paths)?;
@@ -263,6 +280,26 @@ fn main() -> Result<()> {
     tar.append_dir_all(&name, &stage)?;
     tar.into_inner()?.finish()?;
     checksum(&archive)?;
+    if host.contains("linux") {
+        let output = dist.join(format!("{name}.deb"));
+        let python = std::env::var_os("PYTHON").unwrap_or_else(|| "python3".into());
+        if !Command::new(python)
+            .arg(root.join("scripts/package-linux.py"))
+            .arg("--stage")
+            .arg(&stage)
+            .arg("--output-dir")
+            .arg(&dist)
+            .arg("--version")
+            .arg(version)
+            .arg("--platform")
+            .arg(platform)
+            .current_dir(&root)
+            .status()?
+            .success()
+        {
+            bail!("Linux .deb/.rpm packaging failed");
+        }
+    }
     if installer {
         let output = dist.join(format!("{name}-setup.exe"));
         let python = std::env::var_os("PYTHON").unwrap_or_else(|| "python".into());

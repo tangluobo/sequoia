@@ -540,7 +540,7 @@ impl Workspace {
                     }
                     pane.selected.clear();
                     pane.anchor = None;
-                    pane.apply_file_sort();
+                    pane.apply_file_sort(true);
                     pane.status = pane
                         .notice_after_refresh
                         .take()

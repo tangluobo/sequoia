@@ -67,9 +67,9 @@ impl Pane {
             Some((old, true)) if old == column => None,
             _ => Some((column, false)),
         };
-        self.apply_file_sort();
+        self.apply_file_sort(false);
     }
-    pub(super) fn apply_file_sort(&mut self) {
+    pub(super) fn apply_file_sort(&mut self, already_sorted: bool) {
         self.file_indices = None;
         self.file_drag = None;
         self.thumbnails.invalidate_gallery();
@@ -87,6 +87,7 @@ impl Pane {
             .and_then(|i| self.entries.get(i))
             .map(|e| e.path.clone());
         match self.file_sort {
+            None if already_sorted => {}
             None => self
                 .entries
                 .sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase())),
@@ -179,7 +180,7 @@ mod tests {
         pane.filter = "i\u{307}tem-19999".into();
         assert_eq!(&*pane.visible_file_indices(), &[19_999]);
         pane.entries[19_999].name = "replacement".into();
-        pane.apply_file_sort();
+        pane.apply_file_sort(false);
         assert!(pane.visible_file_indices().is_empty());
     }
 }

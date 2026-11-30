@@ -39,7 +39,11 @@ def formula_for(name: str) -> str:
 
 
 def codesign(path: Path) -> None:
-    run("codesign", "--force", "--sign", "-", path)
+    identity = os.environ.get("MACOS_CODESIGN_IDENTITY", "-")
+    if identity == "-":
+        run("codesign", "--force", "--sign", identity, path)
+    else:
+        run("codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, path)
 
 
 def bundle_runtime(stage: Path) -> None:

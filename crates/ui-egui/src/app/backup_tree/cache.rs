@@ -119,9 +119,9 @@ impl Cache {
                 || (candidate.path != key.path && !candidate.path.starts_with(&prefix))
         });
     }
-    pub fn retain_connections(&mut self, ids: &std::collections::HashSet<&str>) {
+    pub fn retain_connections(&mut self, has_connection: impl Fn(&str) -> bool) {
         self.directories
-            .retain(|key, _| ids.contains(key.connection.as_str()));
+            .retain(|key, _| has_connection(key.connection.as_str()));
     }
     fn bytes(&self) -> usize {
         self.directories

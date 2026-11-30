@@ -94,12 +94,15 @@ impl TomatoApp {
             }
         }
     }
-    pub(super) fn prune_local_trees(&mut self) {
+    pub(super) fn prune_local_trees(
+        local_trees: &mut HashMap<String, Host>,
+        collapsed: &mut HashSet<String>,
+        connections: &ConnectionIndex<'_>,
+    ) {
         let mut obsolete = Vec::new();
-        self.local_trees.retain(|id, host| {
-            let keep = self.store.connections.iter().any(|connection| {
-                connection.id == *id
-                    && connection.kind() == "LOCAL_DIRECTORY"
+        local_trees.retain(|id, host| {
+            let keep = connections.get(id.as_str()).is_some_and(|connection| {
+                connection.kind() == "LOCAL_DIRECTORY"
                     && root(connection) == host.root
                     && host
                         .connection
@@ -112,7 +115,7 @@ impl TomatoApp {
             keep
         });
         for prefix in obsolete {
-            self.collapsed.retain(|key| !key.starts_with(&prefix));
+            collapsed.retain(|key| !key.starts_with(&prefix));
         }
     }
     pub(super) fn local_tree_open(

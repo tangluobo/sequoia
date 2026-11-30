@@ -39,11 +39,7 @@ pub fn list(path: &Path) -> Result<Vec<Entry>> {
             bytes: metadata.len(),
         });
     }
-    entries.sort_by(|a, b| {
-        b.directory
-            .cmp(&a.directory)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
     Ok(entries)
 }
 
@@ -86,11 +82,7 @@ pub fn list_visible(path: &Path) -> Result<Vec<Entry>> {
         );
         entries.push(value);
     }
-    entries.sort_by(|a, b| {
-        b.directory
-            .cmp(&a.directory)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
     Ok(entries)
 }
 

@@ -47,9 +47,9 @@ impl fmt::Display for ConnectionFailure {
                 self.attempts
             )
         } else if self.recovery == RecoveryState::Restored {
-            f.write_str("SSH 通道和数据库已重新连接；本条语句未自动重放，请核对执行结果")
+            f.write_str("数据库连接已重新建立；本条语句未自动重放，请核对执行结果")
         } else if self.recovery == RecoveryState::Failed {
-            f.write_str("SSH 通道或数据库自动重连失败；本条语句未自动重放，请检查网络后重试")
+            f.write_str("数据库连接自动重连失败；本条语句未自动重放，请检查网络后重试")
         } else if !self.read_only {
             f.write_str("数据库连接已中断；本条语句未自动重放，请核对提交结果后重试")
         } else {
@@ -227,7 +227,12 @@ impl Databases {
         database: &str,
         mut error: anyhow::Error,
     ) -> anyhow::Error {
-        let eligible = connection.flag("useSshTunnel")
+        let remote_database = connection.flag("useSshTunnel")
+            || matches!(
+                connection.kind(),
+                "MYSQL" | "POSTGRESQL" | "ORACLE" | "HIVE"
+            );
+        let eligible = remote_database
             && error.downcast_ref::<ConnectionFailure>().is_some_and(|f| {
                 f.stage == FailureStage::Executing
                     && f.recovery == RecoveryState::Disconnected

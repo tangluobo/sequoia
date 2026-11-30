@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: Release version matching Cargo.toml, e.g. v1.0.0
+        description: Release version matching Cargo.toml, e.g. v1.0.2
         type: string
         required: true
       mode:
@@ -64,11 +64,23 @@ jobs:
             echo "Cargo.lock Tomato version is ${locked_version:-missing}, expected $version. Run cargo update --workspace and commit Cargo.lock." >&2
             exit 1
           fi
-          macos_recipe() {
-            gh api "repos/$GH_REPO/contents/scripts/bundle-macos.py?ref=$1" --jq .sha &&
-              gh api "repos/$GH_REPO/contents/scripts/verify-macos-renderer.py?ref=$1" --jq .sha
+          package_recipe() {
+            local ref=$1 path
+            for path in \
+              .github/workflows/release.yml \
+              packaging/targets.json \
+              scripts/bundle-macos.py \
+              scripts/notarize-macos.py \
+              scripts/package-macos.py \
+              scripts/package-linux.py \
+              scripts/prepare-release.py \
+              scripts/verify-macos-renderer.py \
+              xtask/src/main.rs; do
+              printf '%s=' "$path"
+              gh api "repos/$GH_REPO/contents/$path?ref=$ref" --jq .sha
+            done
           }
-          current_macos_recipe=$(macos_recipe "$GITHUB_SHA")
+          current_package_recipe=$(package_recipe "$GITHUB_SHA")
 
           runs=$(gh api --method GET "repos/$GH_REPO/actions/runs" \
             -f branch="$DEFAULT_BRANCH" -f event=workflow_dispatch -f status=success -F per_page=100)
@@ -84,8 +96,8 @@ jobs:
             [[ -n "$candidate" ]] || continue
             candidate_version=$(workspace_version "$candidate_sha")
             [[ "$candidate_version" == "$version" ]] || continue
-            candidate_macos_recipe=$(macos_recipe "$candidate_sha" 2>/dev/null) || continue
-            [[ "$candidate_macos_recipe" == "$current_macos_recipe" ]] || continue
+            candidate_package_recipe=$(package_recipe "$candidate_sha" 2>/dev/null) || continue
+            [[ "$candidate_package_recipe" == "$current_package_recipe" ]] || continue
             intact=$(gh api "repos/$GH_REPO/actions/runs/$candidate/artifacts?per_page=100" --jq '
               [.artifacts[] | select((.expired | not) and (.name | startswith("tomato-")))] | length')
             [[ "$intact" == 5 ]] || continue
@@ -103,6 +115,7 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
+    secrets: inherit
   publish:
     needs: [source, build]
     if: ${{ !cancelled() && needs.source.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
@@ -157,5 +170,5 @@ jobs:
             flags+=(--draft)
           fi
           bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$SOURCE_SHA" > "$RUNNER_TEMP/release-notes.md"
-          url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/SHA256SUMS.txt "${flags[@]}")
+          url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/*.dmg dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}")
           printf '[GitHub Release %s (%s)](%s)\n' "$RELEASE_TAG" "$MODE" "$url" >> "$GITHUB_STEP_SUMMARY"

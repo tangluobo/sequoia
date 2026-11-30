@@ -188,6 +188,15 @@ pub(super) fn rows<'a>(
     hosts: Hosts<'a>,
     filter: &str,
 ) -> Vec<Row<'a>> {
+    rows_and_tree(store, _tabs, collapsed, hosts, filter).0
+}
+pub(super) fn rows_and_tree<'a>(
+    store: &'a Store,
+    _tabs: &'a [Tab],
+    collapsed: &std::collections::HashSet<String>,
+    hosts: Hosts<'a>,
+    filter: &str,
+) -> (Vec<Row<'a>>, tomato_core::tree::ConnectionTree<'a>) {
     let Hosts {
         remote: remote_hosts,
         backups: backup_cache,
@@ -238,11 +247,12 @@ pub(super) fn rows<'a>(
                         .flatten()
                         .any(|t| t.table.name.to_lowercase().contains(filter))
             });
-        let redis_matches = redis_hosts.get(&connection.id).is_some_and(|h| {
-            h.databases
-                .iter()
-                .any(|d| d.to_lowercase().contains(filter))
-        });
+        let redis_matches = !filter.is_empty()
+            && redis_hosts.get(&connection.id).is_some_and(|h| {
+                h.databases
+                    .iter()
+                    .any(|d| d.to_lowercase().contains(filter))
+            });
         let sql_matches = !filter.is_empty()
             && sql_hosts.get(&connection.id).is_some_and(|host| {
                 host.pg.as_ref().is_some_and(|pg| pg.matches(filter))
@@ -479,7 +489,7 @@ pub(super) fn rows<'a>(
             }
         }
     }
-    result
+    (result, tree)
 }
 
 #[allow(clippy::too_many_arguments)]

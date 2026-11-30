@@ -94,8 +94,6 @@ impl Job {
 }
 impl TomatoApp {
     pub(in crate::app) fn poll_ssh_tree(&mut self, ctx: &egui::Context) {
-        self.ssh_hosts
-            .retain(|id, _| self.store.connections.iter().any(|c| c.id == *id));
         let mut completed = Vec::new();
         for host in self.ssh_hosts.values_mut() {
             if let Some(result) = host.job.as_mut().and_then(|job| job.poll(ctx)) {

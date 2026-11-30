@@ -24,6 +24,68 @@ fn wake(notify: &Notify) {
         callback();
     }
 }
+fn transport_failure(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<opendal::Error>()
+            .is_some_and(|error| {
+                error.kind() == opendal::ErrorKind::Unexpected
+                    || error.is_temporary()
+                    || error.is_persistent()
+            })
+            || cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|error| error.is_connect() || error.is_timeout())
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| {
+                    matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::NotConnected
+                            | std::io::ErrorKind::ConnectionRefused
+                            | std::io::ErrorKind::NetworkUnreachable
+                            | std::io::ErrorKind::HostUnreachable
+                            | std::io::ErrorKind::TimedOut
+                    )
+                })
+    })
+}
+async fn restore_after_error(
+    storage: &mut Storage,
+    context: &super::object_copy::Context,
+    state: &Arc<Mutex<Status>>,
+    notify: &Notify,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    if !transport_failure(&error) {
+        return error;
+    }
+    if let Ok(mut current) = state.lock() {
+        *current = Status::Connecting;
+    }
+    wake(notify);
+    match storage.reconnect(context.clone()).await {
+        Ok(()) => {
+            if let Ok(mut current) = state.lock() {
+                *current = Status::Ready;
+            }
+            wake(notify);
+            error.context("文件连接已恢复；本次操作未自动重试，请确认远端结果后再刷新")
+        }
+        Err(reconnect_error) => {
+            let message = format!("{reconnect_error:#}");
+            if let Ok(mut current) = state.lock() {
+                *current = Status::Failed(message.clone());
+            }
+            wake(notify);
+            error.context(format!("文件连接自动重连失败：{message}"))
+        }
+    }
+}
 impl FileSession {
     pub fn start(runtime: &tokio::runtime::Handle, connection: Connection) -> Self {
         Self::start_with_context(runtime, connection, super::object_copy::Context::default())
@@ -41,7 +103,9 @@ impl FileSession {
         let task_notify = notify.clone();
         let task = runtime.spawn(async move {
             let result = async {
-                let storage = Storage::connect(&connection).await?.with_copy_context(context);
+                let mut storage = Storage::connect(&connection)
+                    .await?
+                    .with_copy_context(context.clone());
                 storage.check().await?;
                 *task_state.lock().map_err(|_|anyhow::anyhow!("文件状态锁失效"))? = Status::Ready;
                 wake(&task_notify);
@@ -53,6 +117,16 @@ impl FileSession {
                         request = receive.recv() => {
                             let Some(request) = request else { break; };
                             let result = storage.execute(request.operation).await;
+                            let result = match result {
+                                Err(error) => Err(restore_after_error(
+                                    &mut storage,
+                                    &context,
+                                    &task_state,
+                                    &task_notify,
+                                    error,
+                                ).await),
+                                result => result,
+                            };
                             editing |= matches!(&result, Ok(Output::EditCached { .. }));
                             let result = result.map_err(|e|format!("{e:#}"));
                             if let Some(response) = request.response { let _ = response.send(result); }
@@ -61,6 +135,16 @@ impl FileSession {
                         }
                         _ = timer.tick(), if editing => {
                             let result = storage.editors.lock().await.synchronize(&storage).await;
+                            let result = match result {
+                                Err(error) => Err(restore_after_error(
+                                    &mut storage,
+                                    &context,
+                                    &task_state,
+                                    &task_notify,
+                                    error,
+                                ).await),
+                                result => result,
+                            };
                             let output = match result { Ok(Some(text)) => Some(Ok(Output::Done(text))), Ok(None) => None, Err(error) => Some(Err(format!("编辑回传失败：{error:#}"))) };
                             if let Some(result) = output { send.send(Reply { id: 0, result }).await?; wake(&task_notify); }
                         }

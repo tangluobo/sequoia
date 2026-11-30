@@ -111,7 +111,7 @@ impl TomatoApp {
                 })
                 .map(|(id, _)| id.clone()),
         );
-        let rows = db_tree::rows(
+        let (rows, connection_tree) = db_tree::rows_and_tree(
             &self.store,
             &self.tabs,
             &self.collapsed,
@@ -270,7 +270,7 @@ impl TomatoApp {
                             }
                             Node::Query(c,namespace,path,entry)=>self.queries.has_children(&c.id,namespace,path,*entry),
                             Node::Connection(c) => {
-                                self.local_trees.get(&c.id).is_some_and(|host|host.directories.get(&host.root).is_some_and(|entries|!entries.is_empty())) || self.mongo_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || self.redis_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || self.ssh_hosts.contains_key(&c.id) || self.remote_hosts.get(&c.id).is_some_and(|h|h.ready) || self.store.connections.iter().any(|child| child.parent_id.as_deref() == Some(&c.id))
+                                self.local_trees.get(&c.id).is_some_and(|host|host.directories.get(&host.root).is_some_and(|entries|!entries.is_empty())) || self.mongo_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || self.redis_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || self.ssh_hosts.contains_key(&c.id) || self.remote_hosts.get(&c.id).is_some_and(|h|h.ready) || connection_tree.has_children(&c.id)
                                     || self.sql_hosts.get(&c.id).is_some_and(|host|!host.schemas.is_empty()||host.pg.as_ref().is_some_and(|pg|!pg.names.is_empty()||pg.loading))
                             }
                             // Java creates closed database/schema nodes without children.

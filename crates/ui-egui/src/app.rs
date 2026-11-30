@@ -182,6 +182,7 @@ enum Confirmation {
 }
 
 type SettingsState = tomato_core::preferences::Preferences;
+type ConnectionIndex<'a> = HashMap<&'a str, &'a Connection>;
 struct LayoutMetrics {
     nav: egui::Rect,
     sidebar: egui::Rect,

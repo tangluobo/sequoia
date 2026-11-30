@@ -15,6 +15,10 @@ def prepare_release(dist: Path, version: str) -> None:
         suffixes = [".zip", ".tar.gz"]
         if platform.startswith("windows-"):
             suffixes.append("-setup.exe")
+        elif platform.startswith("macos-"):
+            suffixes.append(".dmg")
+        elif platform.startswith("linux-"):
+            suffixes.extend((".deb", ".rpm"))
         for suffix in suffixes:
             name = f"tomato-{version}-{platform}{suffix}"
             legacy_name = f"tomato-{version}-{target}{suffix}"
