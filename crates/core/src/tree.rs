@@ -111,7 +111,9 @@ impl<'a> ConnectionTree<'a> {
         result
     }
     pub fn has_children(&self, id: &str) -> bool {
-        self.children.get(id).is_some_and(|children| !children.is_empty())
+        self.children
+            .get(id)
+            .is_some_and(|children| !children.is_empty())
     }
     pub fn rows(&self) -> Vec<(&'a Connection, usize)> {
         let mut result = Vec::new();

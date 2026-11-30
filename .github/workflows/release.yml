@@ -3,14 +3,70 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
-  workflow_call:
+    inputs:
+      release_version:
+        description: Release version matching Cargo.toml, e.g. 1.0.2
+        type: string
+        required: true
+      mode:
+        description: Verify packages, create a draft, or publish a release
+        type: choice
+        options: [publish, draft, verify]
+        default: publish
+        required: true
 permissions:
   contents: read
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      release_tag: ${{ steps.release.outputs.release_tag }}
+      source_sha: ${{ steps.release.outputs.source_sha }}
+      mode: ${{ steps.release.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release version and source
+        id: release
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.release_version }}
+          REQUESTED_MODE: ${{ inputs.mode }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=${GITHUB_REF_NAME#v}
+            release_tag=$GITHUB_REF_NAME
+            mode=publish
+          else
+            if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+              echo "Run Release on the default branch ($DEFAULT_BRANCH)." >&2
+              exit 1
+            fi
+            version=${REQUESTED_VERSION#v}
+            release_tag="v$version"
+            mode=$REQUESTED_MODE
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]]; then
+            echo "Invalid release version: $version" >&2
+            exit 1
+          fi
+          manifest_version=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')
+          locked_version=$(python3 -c 'import pathlib,tomllib; print(next((p["version"] for p in tomllib.loads(pathlib.Path("Cargo.lock").read_text())["package"] if p["name"] == "tomato" and "source" not in p), ""))')
+          if [[ "$version" != "$manifest_version" || "$version" != "$locked_version" ]]; then
+            echo "Expected Cargo.toml and Cargo.lock versions $version; found $manifest_version and ${locked_version:-missing}." >&2
+            exit 1
+          fi
+          printf 'version=%s\nrelease_tag=%s\nsource_sha=%s\nmode=%s\n' \
+            "$version" "$release_tag" "$GITHUB_SHA" "$mode" >> "$GITHUB_OUTPUT"
   build:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -65,16 +121,6 @@ jobs:
         run: |
           brew install unixodbc libtool
           test -x "$(brew --prefix llvm@18)/bin/llvm-install-name-tool" || brew install llvm@18
-      - name: Verify tag version
-        shell: bash
-        env:
-          RELEASE_REF: ${{ github.ref }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if [[ "$RELEASE_REF" == refs/tags/* ]]; then
-            version=$(cargo metadata --no-deps --format-version 1 | python -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "tomato"))')
-            test "$RELEASE_TAG" = "v$version"
-          fi
       - if: runner.os == 'Windows'
         run: cargo test --workspace --locked -- --test-threads=1
       - if: runner.os != 'Windows'
@@ -134,11 +180,13 @@ jobs:
             security delete-keychain "$MACOS_SIGNING_KEYCHAIN"
           fi
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [validate, build]
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -147,16 +195,38 @@ jobs:
         with:
           pattern: tomato-*
           path: dist
-      - name: Verify and aggregate checksums
+      - name: Verify packages and aggregate checksums
+        shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 scripts/prepare-release.py dist "${RELEASE_TAG#v}"
-      - name: Create draft release
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          python3 scripts/prepare-release.py dist "$VERSION"
+          printf 'Verified %s assets for v%s.\n' "$(wc -l < dist/SHA256SUMS.txt)" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: Create GitHub Release
+        if: needs.validate.outputs.mode == 'draft' || needs.validate.outputs.mode == 'publish'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          MODE: ${{ needs.validate.outputs.mode }}
         run: |
-          bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
-          gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/*.dmg dist/*.deb dist/*.rpm dist/SHA256SUMS.txt \
-            --draft --verify-tag --notes-file "$RUNNER_TEMP/release-notes.md"
+          flags=(--target "$SOURCE_SHA" --notes-file "$RUNNER_TEMP/release-notes.md")
+          tag_error="$RUNNER_TEMP/release-tag-error.txt"
+          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --silent 2>"$tag_error"; then
+            tagged_sha=$(gh api "repos/$GH_REPO/commits/refs%2Ftags%2F$RELEASE_TAG" --jq .sha)
+            if [[ "$tagged_sha" != "$SOURCE_SHA" ]]; then
+              echo "$RELEASE_TAG already points to a different commit." >&2
+              exit 1
+            fi
+            flags+=(--verify-tag)
+          elif ! grep -Fq '(HTTP 404)' "$tag_error"; then
+            cat "$tag_error" >&2
+            exit 1
+          fi
+          if [[ "$MODE" == draft ]]; then
+            flags+=(--draft)
+          fi
+          bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$SOURCE_SHA" > "$RUNNER_TEMP/release-notes.md"
+          url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/*.dmg dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}")
+          printf '[GitHub Release %s (%s)](%s)\n' "$RELEASE_TAG" "$MODE" "$url" >> "$GITHUB_STEP_SUMMARY"

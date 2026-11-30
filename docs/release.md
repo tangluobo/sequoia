@@ -2,7 +2,7 @@
 
 ## macOS signing and notarization
 
-Public macOS releases require an Apple Developer ID Application certificate and an App Store Connect API key authorized for notarization. Configure these repository or organization GitHub Actions secrets before running `Publish Release`:
+Public macOS releases require an Apple Developer ID Application certificate and an App Store Connect API key authorized for notarization. Configure these repository or organization GitHub Actions secrets before running `Release`:
 
 - `MACOS_CERTIFICATE_P12_BASE64`: base64-encoded PKCS#12 export containing the Developer ID Application certificate and private key.
 - `MACOS_CERTIFICATE_PASSWORD`: password used when exporting that PKCS#12 file.

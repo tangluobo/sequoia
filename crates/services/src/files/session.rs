@@ -26,32 +26,27 @@ fn wake(notify: &Notify) {
 }
 fn transport_failure(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
-        cause
-            .downcast_ref::<opendal::Error>()
-            .is_some_and(|error| {
-                error.kind() == opendal::ErrorKind::Unexpected
-                    || error.is_temporary()
-                    || error.is_persistent()
+        cause.downcast_ref::<opendal::Error>().is_some_and(|error| {
+            error.kind() == opendal::ErrorKind::Unexpected
+                || error.is_temporary()
+                || error.is_persistent()
+        }) || cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|error| error.is_connect() || error.is_timeout())
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::NotConnected
+                        | std::io::ErrorKind::ConnectionRefused
+                        | std::io::ErrorKind::NetworkUnreachable
+                        | std::io::ErrorKind::HostUnreachable
+                        | std::io::ErrorKind::TimedOut
+                )
             })
-            || cause
-                .downcast_ref::<reqwest::Error>()
-                .is_some_and(|error| error.is_connect() || error.is_timeout())
-            || cause
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| {
-                    matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionAborted
-                            | std::io::ErrorKind::ConnectionReset
-                            | std::io::ErrorKind::BrokenPipe
-                            | std::io::ErrorKind::UnexpectedEof
-                            | std::io::ErrorKind::NotConnected
-                            | std::io::ErrorKind::ConnectionRefused
-                            | std::io::ErrorKind::NetworkUnreachable
-                            | std::io::ErrorKind::HostUnreachable
-                            | std::io::ErrorKind::TimedOut
-                    )
-                })
     })
 }
 async fn restore_after_error(

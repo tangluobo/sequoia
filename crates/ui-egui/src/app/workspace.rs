@@ -33,11 +33,7 @@ impl TomatoApp {
                 .collect();
             self.backups
                 .retain_connections(|id| connections.contains_key(id));
-            Self::prune_local_trees(
-                &mut self.local_trees,
-                &mut self.collapsed,
-                &connections,
-            );
+            Self::prune_local_trees(&mut self.local_trees, &mut self.collapsed, &connections);
             let obsolete_mongo = Self::obsolete_mongo_hosts(&self.mongo_hosts, &connections);
             let obsolete_redis = Self::obsolete_redis_hosts(&self.redis_hosts, &connections);
             self.ssh_hosts
