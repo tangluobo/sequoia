@@ -24,4 +24,4 @@ The release workflow verifies each platform archive, installer, and checksum bef
 
 To retry an unpublished version with updated workflow code, run `Release` on the default branch with the existing tag, or push a `codex/release/v<version>` branch from the updated default branch. Both build the commit pinned by the existing tag.
 
-To recover existing artifacts without rebuilding, push `codex/release/from-<run-id>/v<version>`. The source run must be a completed tag-triggered `Release` from this repository at the same tag and commit. This recovery requires complete Windows and Linux packages and can omit unavailable macOS architectures, which are identified in the release notes.
+To recover existing artifacts without rebuilding, push `codex/release/from-<run-id>/v<version>`. The source run must be a completed `Release` from this repository, triggered either by that tag or by `codex/release/v<version>` at a commit whose first parent is the tagged commit. Recovery requires complete Windows and Linux packages and lists unavailable macOS architectures in the release notes.

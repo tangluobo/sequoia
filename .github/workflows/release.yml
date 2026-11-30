@@ -98,15 +98,23 @@ jobs:
             exit 1
           fi
           if [[ -n "$artifact_run" ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$artifact_run" | jq -e \
+            artifact_head=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$artifact_run" | jq -er \
               --arg tag "$release_tag" --arg sha "$source_sha" --arg repo "$GITHUB_REPOSITORY" '
-                .path == ".github/workflows/release.yml" and .event == "push" and
-                .status == "completed" and .head_branch == $tag and .head_sha == $sha and
-                .head_repository.full_name == $repo
-              ' >/dev/null || {
+                select(.path == ".github/workflows/release.yml" and .event == "push" and
+                  .status == "completed" and .head_repository.full_name == $repo and
+                  ((.head_branch == $tag and .head_sha == $sha) or .head_branch == ("codex/release/" + $tag))) |
+                .head_sha | select(test("^[0-9a-f]{40}$"))
+              ') || {
               echo "Run $artifact_run must be a completed Release for $release_tag at $source_sha." >&2
               exit 1
             }
+            if [[ "$artifact_head" != "$source_sha" ]]; then
+              git fetch --no-tags --depth=2 origin "$artifact_head"
+              if [[ "$(git rev-parse "$artifact_head^1")" != "$source_sha" ]]; then
+                echo "Retry run $artifact_run must be based directly on $release_tag." >&2
+                exit 1
+              fi
+            fi
           fi
           printf 'version=%s\nrelease_tag=%s\nsource_sha=%s\nmode=%s\nartifact_run=%s\n' \
             "$version" "$release_tag" "$source_sha" "$mode" "$artifact_run" >> "$GITHUB_OUTPUT"
@@ -287,33 +295,49 @@ jobs:
           MACOS_NOTARIZED: ${{ needs.validate.outputs.notarize }}
           ARTIFACT_RUN: ${{ needs.validate.outputs.artifact_run }}
         run: |
-          flags=(--target "$SOURCE_SHA" --notes-file "$RUNNER_TEMP/release-notes.md")
-          tag_error="$RUNNER_TEMP/release-tag-error.txt"
-          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --silent 2>"$tag_error"; then
-            tagged_sha=$(gh api "repos/$GH_REPO/commits/refs%2Ftags%2F$RELEASE_TAG" --jq .sha)
+          notes="$RUNNER_TEMP/release-notes.md"
+          flags=(--title "$RELEASE_TAG" --notes-file "$notes")
+          tag_ref="refs/tags/$RELEASE_TAG"
+          if tag_refs=$(git ls-remote --exit-code origin "$tag_ref" "$tag_ref^{}"); then
+            # Prefer the peeled commit of an annotated tag when both refs are returned.
+            tagged_sha=$(awk -v ref="$tag_ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { commit = $1 } END { print (commit ? commit : tag) }' <<< "$tag_refs")
             if [[ "$tagged_sha" != "$SOURCE_SHA" ]]; then
               echo "$RELEASE_TAG already points to a different commit." >&2
               exit 1
             fi
             flags+=(--verify-tag)
-          elif ! grep -Fq '(HTTP 404)' "$tag_error"; then
-            cat "$tag_error" >&2
+          elif [[ $? == 2 && -z "$ARTIFACT_RUN" ]]; then
+            flags+=(--target "$SOURCE_SHA")
+          else
+            echo "::error::Could not resolve $RELEASE_TAG before publishing."
             exit 1
           fi
           if [[ "$MODE" == draft ]]; then
             flags+=(--draft)
           fi
-          bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$SOURCE_SHA" > "$RUNNER_TEMP/release-notes.md"
+          if ! bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$SOURCE_SHA" > "$notes"; then
+            echo '::warning::Could not generate release notes. Using the download link.'
+            printf '[发布与下载](%s/%s/releases/tag/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$RELEASE_TAG" > "$notes"
+          fi
           shopt -s nullglob
           dmgs=(dist/*.dmg)
           if [[ ${#dmgs[@]} -lt 2 ]]; then
             missing=()
             [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-x64.dmg" ]] || missing+=(Intel)
             [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-arm64.dmg" ]] || missing+=('Apple Silicon')
-            printf '\n> 此版本缺少以下 macOS 安装包：%s。\n' "$(IFS=,; echo "${missing[*]}")" >> "$RUNNER_TEMP/release-notes.md"
+            printf '\n> 此版本缺少以下 macOS 安装包：%s。\n' "$(IFS=,; echo "${missing[*]}")" >> "$notes"
           fi
-          if [[ ${#dmgs[@]} -gt 0 && "$MACOS_NOTARIZED" != true && -z "$ARTIFACT_RUN" ]]; then
-            printf '\n> macOS 安装包未经 Apple 公证。仍可将 Tomato 拖入“应用程序”，首次打开时 macOS 可能要求手动确认。\n' >> "$RUNNER_TEMP/release-notes.md"
+          if [[ ${#dmgs[@]} -gt 0 ]]; then
+            if [[ -n "$ARTIFACT_RUN" ]]; then
+              printf '\n> 复用的 macOS 安装包可能未经 Apple 公证。首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
+            elif [[ "$MACOS_NOTARIZED" != true ]]; then
+              printf '\n> macOS 安装包未经 Apple 公证。仍可将 Tomato 拖入“应用程序”，首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
+            fi
           fi
-          url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe "${dmgs[@]}" dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}")
+          if ! url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe "${dmgs[@]}" dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}" 2>"$RUNNER_TEMP/release-error.txt"); then
+            cat "$RUNNER_TEMP/release-error.txt" >&2
+            detail=$(head -c 400 "$RUNNER_TEMP/release-error.txt" | tr '\r\n' ' ')
+            echo "::error::GitHub Release creation failed. $detail"
+            exit 1
+          fi
           printf '[GitHub Release %s (%s)](%s)\n' "$RELEASE_TAG" "$MODE" "$url" >> "$GITHUB_STEP_SUMMARY"
