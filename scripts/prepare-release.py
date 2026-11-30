@@ -6,12 +6,16 @@ import json
 from pathlib import Path
 
 
-def prepare_release(dist: Path, version: str) -> None:
+def prepare_release(dist: Path, version: str, *, allow_missing_macos: bool = False) -> None:
     targets = Path(__file__).resolve().parent.parent / "packaging" / "targets.json"
     platforms = json.loads(targets.read_text(encoding="utf-8"))
     files = []
     checksums = []
     for target, platform in platforms.items():
+        if allow_missing_macos and platform.startswith("macos-"):
+            candidates = (dist / f"tomato-{platform}", dist / f"tomato-{target}")
+            if not any(path.exists() or path.is_symlink() for path in candidates):
+                continue
         suffixes = [".zip", ".tar.gz"]
         if platform.startswith("windows-"):
             suffixes.append("-setup.exe")
@@ -58,8 +62,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dist", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--allow-missing-macos", action="store_true")
     args = parser.parse_args()
     try:
-        prepare_release(args.dist, args.version)
+        prepare_release(args.dist, args.version, allow_missing_macos=args.allow_missing_macos)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

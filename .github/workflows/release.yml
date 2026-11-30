@@ -2,7 +2,7 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: ['codex/release/v*']
+    branches: ['codex/release/v*', 'codex/release/from-*/v*']
   workflow_dispatch:
     inputs:
       release_version:
@@ -18,18 +18,20 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   validate:
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
     outputs:
       version: ${{ steps.release.outputs.version }}
       release_tag: ${{ steps.release.outputs.release_tag }}
       source_sha: ${{ steps.release.outputs.source_sha }}
       mode: ${{ steps.release.outputs.mode }}
+      artifact_run: ${{ steps.release.outputs.artifact_run }}
       notarize: ${{ steps.signing.outputs.notarize }}
     steps:
       - uses: actions/checkout@v4
@@ -40,12 +42,24 @@ jobs:
           REQUESTED_VERSION: ${{ inputs.release_version }}
           REQUESTED_MODE: ${{ inputs.mode }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           retry=false
+          artifact_run=''
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             release_tag=$GITHUB_REF_NAME
             mode=publish
+          elif [[ "$GITHUB_REF" == refs/heads/codex/release/from-*/v* ]]; then
+            retry_ref=${GITHUB_REF_NAME#codex/release/from-}
+            artifact_run=${retry_ref%%/*}
+            release_tag=${retry_ref#*/}
+            if [[ ! "$artifact_run" =~ ^[0-9]+$ ]]; then
+              echo 'Use codex/release/from-<run-id>/v<version> to reuse tag artifacts.' >&2
+              exit 1
+            fi
+            mode=publish
+            retry=true
           elif [[ "$GITHUB_REF" == refs/heads/codex/release/v* ]]; then
             release_tag=${GITHUB_REF_NAME#codex/release/}
             mode=publish
@@ -83,8 +97,19 @@ jobs:
             echo "Expected Cargo.toml and Cargo.lock versions $version; found $manifest_version and ${locked_version:-missing}." >&2
             exit 1
           fi
-          printf 'version=%s\nrelease_tag=%s\nsource_sha=%s\nmode=%s\n' \
-            "$version" "$release_tag" "$source_sha" "$mode" >> "$GITHUB_OUTPUT"
+          if [[ -n "$artifact_run" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$artifact_run" | jq -e \
+              --arg tag "$release_tag" --arg sha "$source_sha" --arg repo "$GITHUB_REPOSITORY" '
+                .path == ".github/workflows/release.yml" and .event == "push" and
+                .status == "completed" and .head_branch == $tag and .head_sha == $sha and
+                .head_repository.full_name == $repo
+              ' >/dev/null || {
+              echo "Run $artifact_run must be a completed Release for $release_tag at $source_sha." >&2
+              exit 1
+            }
+          fi
+          printf 'version=%s\nrelease_tag=%s\nsource_sha=%s\nmode=%s\nartifact_run=%s\n' \
+            "$version" "$release_tag" "$source_sha" "$mode" "$artifact_run" >> "$GITHUB_OUTPUT"
       - name: Check macOS signing configuration
         id: signing
         shell: bash
@@ -97,6 +122,7 @@ jobs:
           fi
   build:
     needs: validate
+    if: needs.validate.outputs.artifact_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -216,7 +242,13 @@ jobs:
           fi
   publish:
     needs: [validate, build]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.validate.outputs.artifact_run != ''))
     runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-${{ needs.validate.outputs.release_tag }}
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
@@ -225,18 +257,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate.outputs.source_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: tomato-*
           path: dist
+          run-id: ${{ needs.validate.outputs.artifact_run || github.run_id }}
+          github-token: ${{ needs.validate.outputs.artifact_run != '' && github.token || '' }}
       - name: Verify packages and aggregate checksums
         shell: bash
         env:
           VERSION: ${{ needs.validate.outputs.version }}
+          ARTIFACT_RUN: ${{ needs.validate.outputs.artifact_run }}
         run: |
-          python3 scripts/prepare-release.py dist "$VERSION"
+          args=()
+          if [[ -n "$ARTIFACT_RUN" ]]; then
+            args+=(--allow-missing-macos)
+          fi
+          python3 scripts/prepare-release.py dist "$VERSION" "${args[@]}"
           printf 'Verified %s assets for v%s.\n' "$(wc -l < dist/SHA256SUMS.txt)" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
       - name: Create GitHub Release
         if: needs.validate.outputs.mode == 'draft' || needs.validate.outputs.mode == 'publish'
@@ -247,6 +285,7 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           MODE: ${{ needs.validate.outputs.mode }}
           MACOS_NOTARIZED: ${{ needs.validate.outputs.notarize }}
+          ARTIFACT_RUN: ${{ needs.validate.outputs.artifact_run }}
         run: |
           flags=(--target "$SOURCE_SHA" --notes-file "$RUNNER_TEMP/release-notes.md")
           tag_error="$RUNNER_TEMP/release-tag-error.txt"
@@ -265,8 +304,16 @@ jobs:
             flags+=(--draft)
           fi
           bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$SOURCE_SHA" > "$RUNNER_TEMP/release-notes.md"
-          if [[ "$MACOS_NOTARIZED" != true ]]; then
+          shopt -s nullglob
+          dmgs=(dist/*.dmg)
+          if [[ ${#dmgs[@]} -lt 2 ]]; then
+            missing=()
+            [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-x64.dmg" ]] || missing+=(Intel)
+            [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-arm64.dmg" ]] || missing+=('Apple Silicon')
+            printf '\n> 此版本缺少以下 macOS 安装包：%s。\n' "$(IFS=,; echo "${missing[*]}")" >> "$RUNNER_TEMP/release-notes.md"
+          fi
+          if [[ ${#dmgs[@]} -gt 0 && "$MACOS_NOTARIZED" != true && -z "$ARTIFACT_RUN" ]]; then
             printf '\n> macOS 安装包未经 Apple 公证。仍可将 Tomato 拖入“应用程序”，首次打开时 macOS 可能要求手动确认。\n' >> "$RUNNER_TEMP/release-notes.md"
           fi
-          url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/*.dmg dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}")
+          url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe "${dmgs[@]}" dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}")
           printf '[GitHub Release %s (%s)](%s)\n' "$RELEASE_TAG" "$MODE" "$url" >> "$GITHUB_STEP_SUMMARY"

@@ -23,3 +23,5 @@ The native Linux release runners build `.deb` packages with `dpkg-deb` and `.rpm
 The release workflow verifies each platform archive, installer, and checksum before publication. Linux x64 and ARM64 receive ZIP, tar.gz, DEB, and RPM assets. macOS Intel and Apple Silicon receive ZIP, tar.gz, and drag-to-Applications DMG assets. Windows x64 receives ZIP, tar.gz, and the setup executable. `SHA256SUMS.txt` covers every downloadable package.
 
 To retry an unpublished version with updated workflow code, run `Release` on the default branch with the existing tag, or push a `codex/release/v<version>` branch from the updated default branch. Both build the commit pinned by the existing tag.
+
+To recover existing artifacts without rebuilding, push `codex/release/from-<run-id>/v<version>`. The source run must be a completed tag-triggered `Release` from this repository at the same tag and commit. This recovery requires complete Windows and Linux packages and can omit unavailable macOS architectures, which are identified in the release notes.
