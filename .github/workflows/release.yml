@@ -2,6 +2,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: ['codex/release/v*']
   workflow_dispatch:
     inputs:
       release_version:
@@ -17,7 +18,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 jobs:
   validate:
@@ -29,6 +30,7 @@ jobs:
       release_tag: ${{ steps.release.outputs.release_tag }}
       source_sha: ${{ steps.release.outputs.source_sha }}
       mode: ${{ steps.release.outputs.mode }}
+      notarize: ${{ steps.signing.outputs.notarize }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate release version and source
@@ -40,31 +42,59 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            version=${GITHUB_REF_NAME#v}
+          retry=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             release_tag=$GITHUB_REF_NAME
             mode=publish
+          elif [[ "$GITHUB_REF" == refs/heads/codex/release/v* ]]; then
+            release_tag=${GITHUB_REF_NAME#codex/release/}
+            mode=publish
+            retry=true
           else
             if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
               echo "Run Release on the default branch ($DEFAULT_BRANCH)." >&2
               exit 1
             fi
-            version=${REQUESTED_VERSION#v}
-            release_tag="v$version"
+            release_tag="v${REQUESTED_VERSION#v}"
             mode=$REQUESTED_MODE
           fi
+          version=${release_tag#v}
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]]; then
             echo "Invalid release version: $version" >&2
             exit 1
           fi
-          manifest_version=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')
-          locked_version=$(python3 -c 'import pathlib,tomllib; print(next((p["version"] for p in tomllib.loads(pathlib.Path("Cargo.lock").read_text())["package"] if p["name"] == "tomato" and "source" not in p), ""))')
+          source_sha=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            tag_ref="refs/tags/$release_tag"
+            if git ls-remote --exit-code --refs origin "$tag_ref" >/dev/null; then
+              git fetch --no-tags origin "$tag_ref"
+              source_sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+            else
+              status=$?
+              if [[ "$status" != 2 || "$retry" == true ]]; then
+                echo "Could not resolve existing tag $release_tag for this run." >&2
+                exit 1
+              fi
+            fi
+          fi
+          manifest_version=$(git show "$source_sha:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')
+          locked_version=$(git show "$source_sha:Cargo.lock" | python3 -c 'import sys,tomllib; print(next((p["version"] for p in tomllib.load(sys.stdin.buffer)["package"] if p["name"] == "tomato" and "source" not in p), ""))')
           if [[ "$version" != "$manifest_version" || "$version" != "$locked_version" ]]; then
             echo "Expected Cargo.toml and Cargo.lock versions $version; found $manifest_version and ${locked_version:-missing}." >&2
             exit 1
           fi
           printf 'version=%s\nrelease_tag=%s\nsource_sha=%s\nmode=%s\n' \
-            "$version" "$release_tag" "$GITHUB_SHA" "$mode" >> "$GITHUB_OUTPUT"
+            "$version" "$release_tag" "$source_sha" "$mode" >> "$GITHUB_OUTPUT"
+      - name: Check macOS signing configuration
+        id: signing
+        shell: bash
+        env:
+          HAS_APPLE_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_API_PRIVATE_KEY != '' }}
+        run: |
+          printf 'notarize=%s\n' "$HAS_APPLE_SIGNING" >> "$GITHUB_OUTPUT"
+          if [[ "$HAS_APPLE_SIGNING" != true ]]; then
+            echo '::warning::Apple signing secrets are incomplete. The macOS packages will not be notarized.'
+          fi
   build:
     needs: validate
     strategy:
@@ -84,6 +114,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.source_sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -105,7 +137,7 @@ jobs:
         with:
           python-version: '3.x'
       - name: Import Apple Developer ID signing certificate
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.validate.outputs.notarize == 'true'
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -133,7 +165,7 @@ jobs:
         run: cargo xtask package --target ${{ matrix.target }} --no-build --installer
       - if: runner.os != 'Windows'
         env:
-          MACOS_NOTARIZE: ${{ runner.os == 'macOS' && '1' || '0' }}
+          MACOS_NOTARIZE: ${{ runner.os == 'macOS' && needs.validate.outputs.notarize == 'true' && '1' || '0' }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
@@ -149,7 +181,10 @@ jobs:
           python3 scripts/bundle-macos.py --verify "$temp/zip"/tomato-*
           python3 scripts/bundle-macos.py --verify "$temp/tar"/tomato-*
           python3 scripts/verify-macos-renderer.py "$temp/zip"/tomato-*
-          python3 scripts/package-macos.py --verify dist/*.dmg
+      - name: Verify macOS notarization tickets
+        if: runner.os == 'macOS' && needs.validate.outputs.notarize == 'true'
+        shell: bash
+        run: python3 scripts/package-macos.py --verify dist/*.dmg
       - name: Resolve package platform
         id: package
         shell: bash
@@ -190,6 +225,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.validate.outputs.source_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -210,6 +246,7 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           MODE: ${{ needs.validate.outputs.mode }}
+          MACOS_NOTARIZED: ${{ needs.validate.outputs.notarize }}
         run: |
           flags=(--target "$SOURCE_SHA" --notes-file "$RUNNER_TEMP/release-notes.md")
           tag_error="$RUNNER_TEMP/release-tag-error.txt"
@@ -228,5 +265,8 @@ jobs:
             flags+=(--draft)
           fi
           bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$SOURCE_SHA" > "$RUNNER_TEMP/release-notes.md"
+          if [[ "$MACOS_NOTARIZED" != true ]]; then
+            printf '\n> macOS 安装包未经 Apple 公证。仍可将 Tomato 拖入“应用程序”，首次打开时 macOS 可能要求手动确认。\n' >> "$RUNNER_TEMP/release-notes.md"
+          fi
           url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/*.dmg dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}")
           printf '[GitHub Release %s (%s)](%s)\n' "$RELEASE_TAG" "$MODE" "$url" >> "$GITHUB_STEP_SUMMARY"

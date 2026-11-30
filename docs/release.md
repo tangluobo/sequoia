@@ -2,7 +2,7 @@
 
 ## macOS signing and notarization
 
-Public macOS releases require an Apple Developer ID Application certificate and an App Store Connect API key authorized for notarization. Configure these repository or organization GitHub Actions secrets before running `Release`:
+To publish Apple notarized macOS packages, configure a Developer ID Application certificate and an App Store Connect API key in these repository or organization GitHub Actions secrets:
 
 - `MACOS_CERTIFICATE_P12_BASE64`: base64-encoded PKCS#12 export containing the Developer ID Application certificate and private key.
 - `MACOS_CERTIFICATE_PASSWORD`: password used when exporting that PKCS#12 file.
@@ -10,7 +10,7 @@ Public macOS releases require an Apple Developer ID Application certificate and 
 - `APPLE_API_ISSUER_ID`: App Store Connect issuer ID.
 - `APPLE_API_PRIVATE_KEY`: contents of the matching `.p8` private key.
 
-The workflow imports the certificate into a temporary runner keychain, signs the application and bundled command-line tools with the Hardened Runtime and a secure timestamp, submits the application and DMG with `notarytool`, and staples Apple's accepted tickets to the application and disk image. Release verification mounts the DMG, checks the drag-to-Applications shortcut, verifies the signature, and validates both stapled tickets. Local package builds without those credentials remain ad-hoc signed for development; the release workflow fails with the missing secret names rather than publishing that fallback.
+When all five secrets are present, the workflow imports the certificate, signs the application and bundled command-line tools with the Hardened Runtime and a secure timestamp, submits the application and DMG with `notarytool`, and validates both stapled tickets. If credentials are incomplete, it produces an ad-hoc signed app and labels the macOS downloads as unnotarized in the release notes. macOS may require manual approval to open that build. Both paths mount the DMG and verify that it contains a signed app and the shortcut to Applications.
 
 Do not commit certificates, private keys, passwords, or exported keychain files. Rotate the signing certificate and API key through the Apple developer account if they are exposed.
 
@@ -20,4 +20,6 @@ The native Linux release runners build `.deb` packages with `dpkg-deb` and `.rpm
 
 ## Published assets
 
-The release workflow verifies each platform archive, installer, and checksum before publication. Linux x64 and ARM64 receive ZIP, tar.gz, DEB, and RPM assets. macOS Intel and Apple Silicon receive ZIP, tar.gz, and notarized drag-to-Applications DMG assets. Windows x64 receives ZIP, tar.gz, and the setup executable. `SHA256SUMS.txt` covers every downloadable package.
+The release workflow verifies each platform archive, installer, and checksum before publication. Linux x64 and ARM64 receive ZIP, tar.gz, DEB, and RPM assets. macOS Intel and Apple Silicon receive ZIP, tar.gz, and drag-to-Applications DMG assets. Windows x64 receives ZIP, tar.gz, and the setup executable. `SHA256SUMS.txt` covers every downloadable package.
+
+To retry an unpublished version with updated workflow code, run `Release` on the default branch with the existing tag, or push a `codex/release/v<version>` branch from the updated default branch. Both build the commit pinned by the existing tag.

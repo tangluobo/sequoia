@@ -1,6 +1,7 @@
 name: Collaboration server
 on:
   push:
+    branches: ['**', '!codex/release/**']
     paths: ['server/**', 'crates/core/src/collaboration.rs', 'crates/services/src/collaboration/**', 'scripts/qa/collaboration*', '.github/workflows/collaboration.yml']
   pull_request:
     paths: ['server/**', 'crates/core/src/collaboration.rs', 'crates/services/src/collaboration/**', 'scripts/qa/collaboration*', '.github/workflows/collaboration.yml']

@@ -101,7 +101,7 @@ cargo xtask package --profile dev
 
 `dist/` 生成 ZIP、tar.gz 和 SHA-256 校验文件，包含桌面程序、CLI 和文档。macOS 额外生成可将 `Tomato.app` 拖入“应用程序”的 `.dmg`；Linux 原生生成 `.deb` 与 `.rpm`。可使用 `cargo xtask package --target <triple>` 指定已安装工具链的目标。Windows 可用 `--installer` 额外生成安装程序，首次运行会下载并校验固定版本的 NSIS。
 
-CI 在 Windows、Linux、macOS 执行格式、Clippy、测试和无界面引擎自检。唯一的 `Release` workflow 覆盖 Windows x64、Linux x64/ARM64、macOS Intel/Apple Silicon，校验所有安装包与 SHA-256 后发布。推送 `v*` 标签会公开发布；手动运行可选择 `publish`、`draft` 或 `verify`。macOS 发布包使用 Developer ID 签名并经 Apple 公证，所需 GitHub Actions secrets 见 [发布配置](docs/release.md)。
+CI 在 Windows、Linux、macOS 执行格式、Clippy、测试和无界面引擎自检。唯一的 `Release` workflow 覆盖 Windows x64、Linux x64/ARM64、macOS Intel/Apple Silicon，校验所有安装包与 SHA-256 后发布。推送 `v*` 标签会公开发布；手动运行可选择 `publish`、`draft` 或 `verify`。配置 Apple 签名凭据后，macOS 发布包会使用 Developer ID 签名并经 Apple 公证。凭据不全时，发布说明会标注 macOS 安装包未经公证。详见 [发布配置](docs/release.md)。
 
 在 GitHub 的 **Actions → Release → Run workflow** 输入与 `Cargo.toml` 工作区一致的版本号，例如 `1.0.2` 或 `v1.0.2`。升级版本后用 `cargo update --workspace` 同步锁文件，并一起提交 `Cargo.toml` 和 `Cargo.lock`。默认公开发布；选择 `draft` 可先创建草稿，`verify` 只校验产物。workflow 会构建五个平台，再校验 ZIP、tar.gz、DMG、DEB、RPM、Windows 安装程序并生成 `SHA256SUMS.txt`。
 
