@@ -130,6 +130,11 @@ def build_image(stage: Path, output: Path, notarization: bool) -> None:
         image_root.mkdir()
         shutil.copytree(app, image_root / "Tomato.app", symlinks=True)
         (image_root / "Applications").symlink_to("/Applications")
+        # Leave room for filesystem metadata beyond hdiutil's source estimate.
+        mebibyte = 1024 * 1024
+        payload = sum(path.lstat().st_size for path in image_root.rglob("*"))
+        payload_mib = (payload + mebibyte - 1) // mebibyte
+        image_mib = payload_mib + max(64, payload_mib // 4)
         run(
             "hdiutil",
             "create",
@@ -137,6 +142,8 @@ def build_image(stage: Path, output: Path, notarization: bool) -> None:
             "Tomato",
             "-srcfolder",
             image_root,
+            "-size",
+            f"{image_mib}m",
             "-ov",
             "-format",
             "UDZO",
