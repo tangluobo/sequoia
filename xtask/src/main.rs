@@ -281,7 +281,6 @@ fn main() -> Result<()> {
     tar.into_inner()?.finish()?;
     checksum(&archive)?;
     if host.contains("linux") {
-        let output = dist.join(format!("{name}.deb"));
         let python = std::env::var_os("PYTHON").unwrap_or_else(|| "python3".into());
         if !Command::new(python)
             .arg(root.join("scripts/package-linux.py"))

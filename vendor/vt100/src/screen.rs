@@ -6,6 +6,7 @@ const MODE_APPLICATION_CURSOR: u8 = 0b0000_0010;
 const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
 const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
 const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
+const MODE_NEWLINE: u8 = 0b0010_0000;
 
 /// The xterm mouse handling mode currently in use.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1089,6 +1090,9 @@ impl Screen {
     }
 
     fn lf(&mut self) {
+        if self.mode(MODE_NEWLINE) {
+            self.cr();
+        }
         self.grid_mut().row_inc_scroll(1);
     }
 
@@ -1266,11 +1270,12 @@ impl Screen {
     }
 
     // CSI h
-    #[allow(clippy::unused_self)]
     fn sm(&mut self, params: &vte::Params) {
-        // nothing, i think?
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!("unhandled SM mode: {}", param_str(params));
+        for param in params {
+            match param {
+                &[20] => self.set_mode(MODE_NEWLINE),
+                _ => log::debug!("unhandled SM mode: {param:?}"),
+            }
         }
     }
 
@@ -1322,11 +1327,12 @@ impl Screen {
     }
 
     // CSI l
-    #[allow(clippy::unused_self)]
     fn rm(&mut self, params: &vte::Params) {
-        // nothing, i think?
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!("unhandled RM mode: {}", param_str(params));
+        for param in params {
+            match param {
+                &[20] => self.clear_mode(MODE_NEWLINE),
+                _ => log::debug!("unhandled RM mode: {param:?}"),
+            }
         }
     }
 
