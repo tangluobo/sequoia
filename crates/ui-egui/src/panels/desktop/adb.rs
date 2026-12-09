@@ -7,6 +7,9 @@ pub(super) fn render(
     id: &str,
     error: &mut Option<String>,
 ) -> Option<Intent> {
+    use crate::tabs::desktop::apk::Source;
+    let drop_bounds = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+    view.apk_install.poll();
     if let Some(session) = session.as_ref() {
         session.apply_adb_settings(connection);
     }
@@ -51,6 +54,7 @@ pub(super) fn render(
     let mut configure = false;
     let mut disconnect = false;
     let mut toggle_window = false;
+    let mut pick_apk = false;
     let mut key = None;
     egui::Frame::new()
         .fill(Color32::from_gray(245))
@@ -62,6 +66,13 @@ pub(super) fn render(
                     ui.horizontal(|ui| {
                         toggle_window = ui
                             .button(if view.window.is_some() { "返回标签" } else { "独立窗口" })
+                            .clicked();
+                        pick_apk = ui
+                            .add_enabled(
+                                status == Status::Ready && !view.apk_install.busy(),
+                                egui::Button::new("远程安装"),
+                            )
+                            .on_hover_text("选择 APK 安装，也可将 APK 拖入远程窗口")
                             .clicked();
                         ui.label(
                             RichText::new(match &status {
@@ -175,6 +186,13 @@ pub(super) fn render(
             return Some(Intent::ConnectDesktop);
         }
     }
+    if pick_apk {
+        view.apk_install
+            .start(ui.ctx(), id, session.as_ref(), Source::Picker);
+    }
+    view.apk_install
+        .receive_drop(ui, id, drop_bounds, session.as_ref());
+    view.apk_install.show_feedback(ui);
     let bounds = ui.available_rect_before_wrap();
     ui.painter().rect_filled(bounds, 0, Color32::from_gray(22));
     let (rect, response) = if view.texture.is_some() || view.video.is_some() {

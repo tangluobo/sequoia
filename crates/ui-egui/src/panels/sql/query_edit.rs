@@ -80,7 +80,7 @@ pub(super) fn render(
         let editing = state.editing.as_mut()?;
         editing.release(ui.ctx());
         if let Err(error) = editing.finish(result) {
-            state.error = error.to_string();
+            state.save_error = Some(format!("保存失败：{error:#}"));
             return None;
         }
         match editing.changes(result, deleting) {
@@ -93,7 +93,7 @@ pub(super) fn render(
                 }));
             }
             Ok(_) => {}
-            Err(error) => state.error = error.to_string(),
+            Err(error) => state.save_error = Some(format!("保存失败：{error:#}")),
         }
     }
     super::results::take_intent(state, index)

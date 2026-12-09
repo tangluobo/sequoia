@@ -26,7 +26,13 @@ impl TomatoApp {
         let Some(owner) = self.file_owner_close.clone() else {
             return;
         };
-        if self.tabs.iter().any(|t|matches!(&t.panel,Panel::Editor{markdown,..}if markdown.file_embedded&&markdown.file_owner.as_deref()==Some(&owner))&&(t.busy||t.error.is_some())){return;}
+        if self.tabs.iter().any(|tab| {
+            matches!(&tab.panel, Panel::Editor { markdown, .. }
+                if markdown.file_embedded && markdown.file_owner.as_deref() == Some(&owner)
+                    && (tab.busy || tab.error.is_some() || markdown.save_error.is_some()))
+        }) {
+            return;
+        }
         self.file_owner_close = None;
         self.close(&owner);
     }

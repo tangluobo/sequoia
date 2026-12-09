@@ -1,5 +1,32 @@
 use super::*;
 
+fn record_save_failure(tab: &mut Tab, purpose: &Purpose, error: &anyhow::Error) -> bool {
+    let target = match (purpose, &mut tab.panel) {
+        (Purpose::Save(_), Panel::Editor { path, markdown, .. })
+            if tabs::markdown::is_markdown(path) =>
+        {
+            markdown.close_after_save = false;
+            &mut markdown.save_error
+        }
+        (Purpose::TableSave, Panel::Sql { workbench, .. }) => {
+            workbench.pending_page = None;
+            &mut workbench.save_error
+        }
+        (Purpose::QuerySave { result, generation }, Panel::Sql { workbench, .. }) => {
+            if *generation != workbench.results_generation {
+                return true;
+            }
+            let Some(state) = workbench.query_results.get_mut(*result) else {
+                return true;
+            };
+            &mut state.save_error
+        }
+        _ => return false,
+    };
+    *target = Some(format!("保存失败：{error:#}"));
+    true
+}
+
 impl TomatoApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         if self.closing() {
@@ -613,6 +640,9 @@ impl TomatoApp {
             if let Panel::Sql { workbench, .. } = &mut tab.panel {
                 workbench.execution = None;
             }
+            if let Panel::Editor { markdown, .. } = &mut tab.panel {
+                markdown.saving = false;
+            }
             tab.busy = self.pending.values().any(|task| {
                 task.tab_id == tab.id && matches!(task.purpose, Purpose::QuerySave { .. })
             });
@@ -694,6 +724,9 @@ impl TomatoApp {
                         && let Panel::Editor { markdown, .. } = &mut tab.panel
                     {
                         markdown.close_after_save = false;
+                    }
+                    if record_save_failure(tab, &pending.purpose, &error) {
+                        continue;
                     }
                     if matches!(pending.purpose, Purpose::ToolConversion)
                         && let Panel::Tool(tool) = &mut tab.panel
@@ -1072,7 +1105,9 @@ impl TomatoApp {
                                 workbench.query_results.get_mut(result),
                             ) {
                                 state.committed(rows, deleting);
-                                workbench.status = format!("已保存 {affected} 行修改");
+                                if deleting {
+                                    workbench.status = format!("已保存 {affected} 行修改");
+                                }
                             }
                         }
                         (
@@ -1156,7 +1191,9 @@ impl TomatoApp {
                                     local_refreshes.push(parent.to_owned());
                                 }
                             }
-                            self.status = "文件已保存".into();
+                            if !tabs::markdown::is_markdown(path) {
+                                self.status = "文件已保存".into();
+                            }
                         }
                         (Output::Resources(value), Panel::Tool(tool), _) => {
                             tool.extractor
@@ -1696,6 +1733,10 @@ impl TomatoApp {
             Command::ConvertTool { .. } => Purpose::ToolConversion,
             Command::Certificate { .. } => Purpose::Certificate,
             Command::CloudBuckets { .. } => Purpose::CertificateBuckets,
+            Command::Database {
+                action: tomato_core::workbench::DatabaseAction::Apply { .. },
+                ..
+            } => Purpose::TableSave,
             _ => purpose,
         };
         if let Command::Certificate {
@@ -1833,6 +1874,8 @@ impl TomatoApp {
         }
         let quiet = completion_quiet || matches!(purpose, Purpose::DesignSql(_));
         let hosts_command = matches!(&command, Command::Hosts { .. });
+        let saving_document = matches!(purpose, Purpose::Save(_));
+        let saving_table = matches!(purpose, Purpose::TableSave);
         match self.queue.submit(command) {
             Ok(task) => {
                 self.pending.retain(|_, pending| {
@@ -1868,17 +1911,32 @@ impl TomatoApp {
                 if !quiet && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.busy = true;
                     tab.error = None;
+                    if let Panel::Editor { markdown, .. } = &mut tab.panel {
+                        markdown.saving = saving_document;
+                        if saving_document {
+                            markdown.save_error = None;
+                        }
+                    }
                     if let Panel::Sql { workbench, .. } = &mut tab.panel {
                         workbench.execution = execution;
+                        if saving_table {
+                            workbench.save_error = None;
+                        }
                     }
                     if let (Some(index), Panel::Sql { workbench, .. }) = (saving, &mut tab.panel)
                         && let Some(state) = workbench.query_results.get_mut(index)
                     {
                         state.saving = true;
+                        state.save_error = None;
                     }
                 }
             }
             Err(error) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+                    && record_save_failure(tab, &purpose, &error)
+                {
+                    return;
+                }
                 if matches!(purpose, Purpose::Certificate)
                     && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
                     && let Panel::Cloud { view, .. } = &mut tab.panel
@@ -1972,7 +2030,7 @@ impl TomatoApp {
                         connection,
                         session,
                         view,
-                        ..
+                        parser,
                     } = &mut tab.panel
                 {
                     if let Some(latest) = self
@@ -1989,20 +2047,20 @@ impl TomatoApp {
                             runtime.handle(),
                         )
                     } else {
-                        tomato_services::terminal::Terminal::start(connection, runtime.handle())
+                        tomato_services::terminal::Terminal::start_sized(
+                            connection,
+                            runtime.handle(),
+                            parser.screen().size(),
+                        )
                     };
                     match started {
                         Ok(new_session) => {
                             let repaint = self.context.clone();
                             new_session.on_output(move || repaint.request_repaint());
                             *session = new_session;
-                            if let Some(workspace) = &mut view.ssh {
-                                workspace.reconnected();
-                            }
-                            view.answers.clear();
-                            view.composition.clear();
-                            view.focused_once = false;
-                            view.selection = None;
+                            let scrollback =
+                                terminal_config::scrollback_lines(connection, &self.settings);
+                            view.reconnected(parser, scrollback);
                             tab.error = None;
                         }
                         Err(error) => tab.error = Some(format!("{error:#}")),

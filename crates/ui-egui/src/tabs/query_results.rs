@@ -19,6 +19,7 @@ pub struct State {
     anchor_row: bool,
     pub saving: bool,
     pub edit_status: Option<String>,
+    pub(crate) save_error: Option<String>,
     pub source_table: Option<String>,
     pub pending_write: Option<(std::path::PathBuf, String)>,
     pub editing: Option<Box<editing::Editing>>,

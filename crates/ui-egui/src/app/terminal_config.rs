@@ -85,13 +85,7 @@ pub(super) fn apply_runtime(tab: &mut Tab, global: &SettingsState) {
     if !matches!(connection.kind(), "SSH" | "SFTP" | "LOCAL_TERMINAL") {
         return;
     }
-    let rows = connection
-        .options
-        .get("scrollbackLines")
-        .and_then(serde_json::Value::as_i64)
-        .map(|n| n.max(0) as usize)
-        .unwrap_or(global.scrollback_lines);
-    parser.set_scrollback_limit(rows);
+    parser.set_scrollback_limit(scrollback_lines(connection, global));
     view.font_size = Some(global.ssh_terminal_font_size);
     view.paused_output = parser.screen().scrollback() > 0;
     if view.selection.as_ref().is_some_and(|s| {
@@ -100,6 +94,15 @@ pub(super) fn apply_runtime(tab: &mut Tab, global: &SettingsState) {
     }) {
         view.clear_selection();
     }
+}
+
+pub(super) fn scrollback_lines(connection: &Connection, global: &SettingsState) -> usize {
+    connection
+        .options
+        .get("scrollbackLines")
+        .and_then(serde_json::Value::as_i64)
+        .map(|n| n.max(0) as usize)
+        .unwrap_or(global.scrollback_lines)
 }
 
 impl TomatoApp {

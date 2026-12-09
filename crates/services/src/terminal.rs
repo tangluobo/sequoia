@@ -6,6 +6,8 @@ use anyhow::Result;
 pub use desktop::launch_desktop;
 use tomato_core::Connection;
 
+pub const DEFAULT_SIZE: (u16, u16) = (32, 120);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
     pub label: String,
@@ -53,11 +55,21 @@ impl Terminal {
         })
     }
     pub fn start(connection: &Connection, runtime: &tokio::runtime::Handle) -> Result<Self> {
+        Self::start_sized(connection, runtime, DEFAULT_SIZE)
+    }
+
+    /// Start with the viewport's current (rows, columns), including on reconnect.
+    pub fn start_sized(
+        connection: &Connection,
+        runtime: &tokio::runtime::Handle,
+        size: (u16, u16),
+    ) -> Result<Self> {
         let backend = if matches!(connection.kind(), "SSH" | "SFTP") {
-            Backend::Ssh(ssh::RemoteTerminal::start(
+            Backend::Ssh(ssh::RemoteTerminal::start_sized(
                 runtime,
                 connection.clone(),
                 tomato_core::Store::default_path().with_file_name("known_hosts"),
+                size,
             )?)
         } else if matches!(
             connection.kind(),
@@ -68,7 +80,7 @@ impl Terminal {
                 connection.clone(),
             ))
         } else {
-            Backend::Local(local::LocalTerminal::start(connection)?)
+            Backend::Local(local::LocalTerminal::start(connection, size)?)
         };
         Ok(Self { backend })
     }

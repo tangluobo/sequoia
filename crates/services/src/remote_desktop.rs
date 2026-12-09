@@ -120,6 +120,7 @@ struct Shared {
     adb_rgba_output: bool,
     adb_generation: u64,
     adb_video: Option<AdbVideoStats>,
+    adb_installer: Option<AdbInstaller>,
     adb_frame_requested_at: Option<std::time::Instant>,
     adb_frame_request_pending: bool,
     rdp_surface: surface::Surface,
@@ -142,6 +143,7 @@ impl Default for Shared {
             adb_rgba_output: true,
             adb_generation: 0,
             adb_video: None,
+            adb_installer: None,
             adb_frame_requested_at: None,
             adb_frame_request_pending: false,
             rdp_surface: Default::default(),
@@ -195,7 +197,7 @@ pub struct DesktopSession {
 pub async fn wait_rdp_cleanup() {
     worker::wait_cleanup().await;
 }
-pub use adb::AdbPairing;
+pub use adb::{AdbInstaller, AdbPairing};
 struct RepaintWake(Notifier);
 impl Wake for RepaintWake {
     fn wake(self: Arc<Self>) {
@@ -402,6 +404,16 @@ impl DesktopSession {
     }
     pub fn adb_video_stats(&self) -> Option<AdbVideoStats> {
         self.shared.lock().ok()?.adb_video
+    }
+    pub fn adb_install_target(&self) -> Option<(AdbInstaller, &tokio::runtime::Handle)> {
+        let state = self.shared.lock().ok()?;
+        if state.status != Status::Ready {
+            return None;
+        }
+        state
+            .adb_installer
+            .clone()
+            .map(|target| (target, &self.runtime))
     }
     pub fn apply_adb_settings(&self, connection: &mut Connection) {
         if let Some(adb) = &self.adb {

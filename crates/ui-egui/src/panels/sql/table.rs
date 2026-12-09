@@ -137,7 +137,7 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
         egui::Stroke::new(1., Color32::from_gray(214)),
     );
     {
-        if state.needs_refresh {
+        if state.needs_refresh && state.save_error.is_none() {
             ui.colored_label(
                 Color32::RED,
                 if !state.status.is_empty() {

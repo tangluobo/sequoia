@@ -16,6 +16,10 @@ pub struct Window {
     pub blocked: bool,
 }
 impl Window {
+    pub(crate) fn viewport_id(id: &str) -> egui::ViewportId {
+        egui::ViewportId::from_hash_of(("rdp-window", id))
+    }
+
     pub fn enter_fullscreen(&mut self, now: f64) {
         self.fullscreen = true;
         self.pinned = false;

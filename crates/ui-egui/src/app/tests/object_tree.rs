@@ -219,10 +219,9 @@ fn s3_tree_uses_runtime_credentials_and_round_trips_real_editor_save_rename_and_
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(app.tabs[0].dirty());
-    assert!(app.tabs[0].error.is_some());
-    assert!(
-        matches!(&app.tabs[0].panel,Panel::Editor { markdown,.. } if !markdown.close_after_save)
-    );
+    assert!(app.tabs[0].error.is_none());
+    assert!(matches!(&app.tabs[0].panel, Panel::Editor { markdown, .. }
+            if !markdown.close_after_save && markdown.save_error.is_some()));
     peer.reject_writes.store(false, Ordering::Relaxed);
     app.local_edit_start(connection.clone(), file.clone(), local_tree::Kind::Rename);
     app.local_edit.as_mut().unwrap().name = "改名.md".into();

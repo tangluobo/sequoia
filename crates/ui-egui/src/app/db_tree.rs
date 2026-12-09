@@ -181,6 +181,7 @@ pub(super) struct Hosts<'a> {
     pub mongo: &'a std::collections::HashMap<String, super::mongo_tree::Host>,
     pub redis: &'a std::collections::HashMap<String, super::redis_tree::Host>,
 }
+#[cfg(test)]
 pub(super) fn rows<'a>(
     store: &'a Store,
     _tabs: &'a [Tab],

@@ -327,7 +327,13 @@ async fn batch_edit_save_button_writes_only_selected_cells_to_an_owned_sqlite_da
     assert!(
         matches!(&action,tomato_core::workbench::DatabaseAction::Apply{changes,..} if changes.len()==2)
     );
-    db.workbench(&connection, action).await?;
+    let applied = db.workbench(&connection, action).await?;
+    let Panel::Sql { workbench, .. } = &mut tab.panel else {
+        unreachable!()
+    };
+    workbench.receive(applied);
+    assert!(workbench.status.is_empty());
+    assert!(!workbench.dirty());
     let result = db
         .query(&connection, "SELECT name FROM items ORDER BY id")
         .await?;
@@ -337,6 +343,57 @@ async fn batch_edit_save_button_writes_only_selected_cells_to_an_owned_sqlite_da
     );
     Ok(())
 }
+#[test]
+fn table_save_failure_appears_only_in_the_footer() -> anyhow::Result<()> {
+    let mut driver = crate::app::tree_rename::tests::Driver::new()?;
+    let mut tab = fixture(true, false);
+    let Panel::Sql {
+        connection,
+        workbench,
+        ..
+    } = &mut tab.panel
+    else {
+        unreachable!()
+    };
+    let database = driver.directory.path().join("failure.db");
+    std::fs::File::create(&database)?;
+    connection.set("database", database.to_string_lossy().as_ref());
+    workbench.page.as_mut().unwrap().sql = "SELECT id, name FROM items".into();
+    let request = workbench.request().unwrap();
+    let mut table = request.table.clone();
+    table.name = "different_table".into();
+    let command = Command::Database {
+        connection: connection.clone(),
+        action: tomato_core::workbench::DatabaseAction::Apply {
+            table,
+            request,
+            changes: Vec::new(),
+        },
+    };
+    let id = tab.id.clone();
+    driver.app.tabs.push(tab);
+    driver
+        .app
+        .handle_intent(&id, Intent::Command(Box::new(command)));
+    driver.drain()?;
+    let tab = driver.app.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+    let Panel::Sql { workbench, .. } = &tab.panel else {
+        unreachable!()
+    };
+    assert!(tab.error.is_none() && workbench.failure.is_none());
+    let ctx = context();
+    let frame = frame(&ctx, tab, vec![]);
+    let mut errors = frame.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text.starts_with("保存失败") => {
+            Some(text.pos.y)
+        }
+        _ => None,
+    });
+    assert!(errors.next().is_some_and(|y| y > 740.));
+    assert!(errors.next().is_none());
+    Ok(())
+}
+
 fn press_button(ctx: &egui::Context, tab: &mut Tab, point: Pos2) -> Option<Intent> {
     let mut intent = None;
     for pressed in [true, false] {

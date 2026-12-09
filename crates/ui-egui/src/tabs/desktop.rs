@@ -1,8 +1,10 @@
+pub(crate) mod apk;
 mod window;
 pub use window::Window;
 #[derive(Default)]
 pub struct DesktopView {
     pub window: Option<Box<Window>>,
+    pub(crate) apk_install: apk::Install,
     pub texture: Option<egui::TextureHandle>,
     pub(crate) rdp_texture: Option<crate::gpu_rdp::Texture>,
     pub(crate) video: Option<crate::gpu_video::Video>,

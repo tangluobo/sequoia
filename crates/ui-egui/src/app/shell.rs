@@ -120,9 +120,15 @@ impl TomatoApp {
                     ui.set_opacity(opacity);
                 }
             }
-            self.navigation(ui);
-            if self.section != 4 && self.settings.sidebar_visible {
+            if self.settings.sidebar_visible {
+                self.navigation(ui);
+            } else {
+                self.layout.nav = egui::Rect::NOTHING;
+            }
+            if self.section != 4 {
                 self.sidebar(ui);
+            } else {
+                self.layout.sidebar = egui::Rect::NOTHING;
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(Color32::WHITE))
@@ -302,6 +308,7 @@ impl TomatoApp {
             .clone()
             .filter(|id| self.tabs.iter().any(|tab| &tab.id == id));
         self.filter.clear();
+        self.context.request_repaint();
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         egui::Panel::left("sidebar")
@@ -549,6 +556,7 @@ impl TomatoApp {
             toggle_maximized(ui.ctx());
         }
         let mut keep_focus = response.is_pointer_button_down_on() || response.clicked();
+        let return_to_connections = self.section == 4 && !self.settings.sidebar_visible;
         for index in 0..4 {
             let button = egui::Rect::from_min_size(
                 egui::pos2(button_start + index as f32 * 32.0, rect.top()),
@@ -559,6 +567,11 @@ impl TomatoApp {
                 ui.make_persistent_id(("window-button", index)),
                 egui::Sense::click(),
             );
+            let response = if index == 0 && return_to_connections {
+                response.on_hover_text("返回连接")
+            } else {
+                response
+            };
             if index == 2 {
                 keep_focus |= response.is_pointer_button_down_on() || response.clicked();
             }
@@ -618,6 +631,7 @@ impl TomatoApp {
             }
             if response.clicked() {
                 match index {
+                    0 if return_to_connections => self.switch_module(0),
                     0 => self.switch_module(4),
                     1 => ui
                         .ctx()

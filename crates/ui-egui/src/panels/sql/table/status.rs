@@ -43,7 +43,12 @@ pub(super) fn render(ui: &mut Ui, state: &Workbench, _connection: &tomato_core::
         .as_ref()
         .map(|page| page.sql.as_str())
         .filter(|sql| !sql.is_empty());
-    let text = sql.unwrap_or(&state.status);
+    let text = state.save_error.as_deref().or(sql).unwrap_or(&state.status);
+    let text_color = if state.save_error.is_some() {
+        Color32::from_rgb(180, 70, 40)
+    } else {
+        Color32::from_gray(17)
+    };
     let sql_rect = egui::Rect::from_min_max(
         rect.min + egui::vec2(5., 0.),
         egui::pos2((right.x - 8.).max(rect.left() + 5.), rect.bottom()),
@@ -61,7 +66,7 @@ pub(super) fn render(ui: &mut Ui, state: &Workbench, _connection: &tomato_core::
             egui::TextEdit::singleline(&mut readonly)
                 .id(ui.id().with("table-page-sql-preview"))
                 .font(egui::FontId::monospace(11.))
-                .text_color(Color32::from_gray(17))
+                .text_color(text_color)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
                 .vertical_align(egui::Align::Center)
@@ -69,11 +74,13 @@ pub(super) fn render(ui: &mut Ui, state: &Workbench, _connection: &tomato_core::
                 .desired_width(sql_rect.width())
                 .cursor_at_end(false),
         );
-        response.clone().on_hover_text(if state.status.is_empty() {
-            text.to_owned()
-        } else {
-            format!("{text}\n{}", state.status)
-        });
+        response
+            .clone()
+            .on_hover_text(if state.save_error.is_some() || state.status.is_empty() {
+                text.to_owned()
+            } else {
+                format!("{text}\n{}", state.status)
+            });
         egui::Popup::context_menu(&response).width(110.).show(|ui| {
             if ui
                 .add_enabled(sql.is_some(), crate::compact_menu::Item::new("复制 SQL"))

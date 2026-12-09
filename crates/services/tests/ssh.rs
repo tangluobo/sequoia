@@ -12,6 +12,7 @@ use tomato_services::terminal::{Status, ssh::RemoteTerminal};
 #[derive(Debug, PartialEq)]
 enum Event {
     Auth,
+    Pty(u32, u32),
     Size(u32, u32),
     Closed,
 }
@@ -121,7 +122,7 @@ impl server::Handler for Handler {
             modes.contains(&(Pty::VERASE, 8)),
             "Backspace must erase in canonical script reads, not only Readline"
         );
-        let _ = self.events.send(Event::Size(cols, rows));
+        let _ = self.events.send(Event::Pty(cols, rows));
         session.channel_success(channel)?;
         Ok(())
     }
@@ -250,7 +251,7 @@ async fn output(terminal: &mut RemoteTerminal, expected: &[u8]) -> Result<()> {
     .await?
 }
 #[tokio::test]
-async fn saved_password_native_shell_utf8_resize_and_drop_close_socket() -> Result<()> {
+async fn native_shell_reconnect_uses_current_pty_size_and_later_resizes() -> Result<()> {
     let mut fixture = Fixture::new(None).await?;
     let dir = tempfile::tempdir()?;
     let mut terminal = RemoteTerminal::start(
@@ -259,11 +260,25 @@ async fn saved_password_native_shell_utf8_resize_and_drop_close_socket() -> Resu
         dir.path().join("known_hosts"),
     )?;
     ready(&terminal).await?;
+    fixture.event(Event::Pty(120, 32)).await?;
     output(&mut terminal, b"\x1b[31mfixture").await?;
     terminal.write("中文\r")?;
     output(&mut terminal, "中文\r".as_bytes()).await?;
-    terminal.resize(40, 100)?;
-    fixture.event(Event::Size(100, 40)).await?;
+    terminal.resize(48, 174)?;
+    fixture.event(Event::Size(174, 48)).await?;
+    drop(terminal);
+    fixture.event(Event::Closed).await?;
+    let mut terminal = RemoteTerminal::start_sized(
+        &tokio::runtime::Handle::current(),
+        fixture.connection(),
+        dir.path().join("known_hosts"),
+        (48, 174),
+    )?;
+    fixture.event(Event::Pty(174, 48)).await?;
+    ready(&terminal).await?;
+    output(&mut terminal, b"\x1b[31mfixture").await?;
+    terminal.resize(61, 201)?;
+    fixture.event(Event::Size(201, 61)).await?;
     drop(terminal);
     fixture.event(Event::Closed).await?;
     assert!(dir.path().join("known_hosts").exists());

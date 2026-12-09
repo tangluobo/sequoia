@@ -1,5 +1,7 @@
 //! Direct ADB screen and input sessions.
+mod install;
 mod native;
+pub use install::AdbInstaller;
 pub use native::AdbPairing;
 pub(super) mod pool;
 pub(super) mod quality;
@@ -358,8 +360,10 @@ async fn run(
 ) -> Result<()> {
     let endpoint = endpoint(&connection)?;
     let transport = native::Transport::connect(&endpoint).await?;
+    let (installer, _installation_lifetime) = install::Device::attach(transport.clone());
     if let Ok(mut state) = shared.lock() {
         state.desktop_name = endpoint.clone();
+        state.adb_installer = Some(installer.handle());
     }
     wake(notifier);
     if connection.text("adbDisplayMode") != "PNG" {

@@ -1,6 +1,18 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use tomato_services::files::images::{Animation, DocumentGif};
 pub(crate) mod search_job;
+
+pub(crate) fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["md", "markdown", "mdown", "mkd"]
+                .iter()
+                .any(|value| extension.eq_ignore_ascii_case(value))
+        })
+}
+
 pub fn trim_undo(ctx: &egui::Context, id: egui::Id) {
     if let Some(state) = egui::widgets::text_edit::TextEditState::load(ctx, id) {
         state.trim_undo_memory(32 * 1024 * 1024);
@@ -143,6 +155,8 @@ pub struct State {
     pub find_notice: Option<search_job::Notice>,
     pub find_advance: bool,
     pub status: String,
+    pub(crate) saving: bool,
+    pub(crate) save_error: Option<String>,
     pub close_after_save: bool,
     pub resource_generation: u64,
 }
@@ -184,6 +198,8 @@ impl Default for State {
             find_notice: None,
             find_advance: false,
             status: String::new(),
+            saving: false,
+            save_error: None,
             close_after_save: false,
             resource_generation: 0,
         }

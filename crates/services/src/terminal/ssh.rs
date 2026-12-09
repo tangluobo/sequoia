@@ -49,14 +49,31 @@ impl RemoteTerminal {
         connection: Connection,
         known_hosts: PathBuf,
     ) -> Result<Self> {
+        Self::start_sized(runtime, connection, known_hosts, super::DEFAULT_SIZE)
+    }
+    pub fn start_sized(
+        runtime: &tokio::runtime::Handle,
+        connection: Connection,
+        known_hosts: PathBuf,
+        size: (u16, u16),
+    ) -> Result<Self> {
         let shell = connection.kind() != "SFTP";
-        Self::start_mode(runtime, connection, known_hosts, shell)
+        Self::start_with_options(runtime, connection, known_hosts, shell, size)
     }
     pub fn start_mode(
         runtime: &tokio::runtime::Handle,
         connection: Connection,
         known_hosts: PathBuf,
         shell: bool,
+    ) -> Result<Self> {
+        Self::start_with_options(runtime, connection, known_hosts, shell, super::DEFAULT_SIZE)
+    }
+    fn start_with_options(
+        runtime: &tokio::runtime::Handle,
+        connection: Connection,
+        known_hosts: PathBuf,
+        shell: bool,
+        initial_size: (u16, u16),
     ) -> Result<Self> {
         ensure!(!connection.text("host").is_empty(), "SSH 主机不能为空");
         ensure!(
@@ -67,7 +84,7 @@ impl RemoteTerminal {
         ensure!(port > 0, "SSH 端口必须在 1–65535 之间");
         let (input, mut inputs) = mpsc::channel(32);
         let (output_send, output) = mpsc::channel(32);
-        let (size, size_recv) = tokio::sync::watch::channel((32, 120));
+        let (size, size_recv) = tokio::sync::watch::channel(initial_size);
         let (requests, request_recv) = mpsc::channel(8);
         let (reply_send, replies) = mpsc::channel(8);
         let transfer = Arc::new(Mutex::new(zmodem::TransferState::Idle));

@@ -8,8 +8,8 @@ fn dropping_pty_closes_input_and_output_before_waiting_for_the_console_host() {
             let mut connection = Connection::new("LOCAL_TERMINAL");
             connection.set("terminalType", "cmd");
             // Cover both the initial cursor query and a full bounded output queue.
-            LocalTerminal::start(&connection)?.shutdown();
-            let terminal = LocalTerminal::start(&connection)?;
+            LocalTerminal::start(&connection, crate::terminal::DEFAULT_SIZE)?.shutdown();
+            let terminal = LocalTerminal::start(&connection, crate::terminal::DEFAULT_SIZE)?;
             terminal.write("\x1b[1;1R\r\nfor /L %i in (1,1,200000) do @echo terminal-disposal-backpressure-fixture\r\n")?;
             std::thread::sleep(std::time::Duration::from_secs(1));
             // The view is no longer consuming output. Large paste attempts

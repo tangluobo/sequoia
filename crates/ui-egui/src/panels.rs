@@ -136,6 +136,8 @@ pub fn render_with_connections(
     }
     let owns_progress = sql_editor
         || designer
+        || matches!(&tab.panel, Panel::Editor { path, markdown, .. }
+            if markdown.saving && crate::tabs::markdown::is_markdown(path))
         || matches!(&tab.panel, Panel::Mongo { .. } | Panel::Redis { .. })
         || matches!(&tab.panel,Panel::Tool(tool) if matches!(tool.kind.as_str(),"hosts_file"|"trae_session"|"resource_extractor"|"music_downloader"|"game_dungeons"));
     // Keep the loaded grid in place during refreshes; `busy` still guards edits

@@ -142,13 +142,21 @@ impl Transport {
     }
 
     pub(super) async fn open(&self, service: &str) -> Result<DuplexStream> {
+        self.open_with_chunk::<4096>(service).await
+    }
+
+    pub(super) async fn open_upload(&self, service: &str) -> Result<DuplexStream> {
+        self.open_with_chunk::<PACKET>(service).await
+    }
+
+    async fn open_with_chunk<const CHUNK: usize>(&self, service: &str) -> Result<DuplexStream> {
         let channel = timeout(OPEN_TIMEOUT, self.channel(service))
             .await
             .context("打开 ADB 通道超时")??;
         let (stream, peer) = tokio::io::duplex(PACKET);
         let writer = self.0.writer.clone();
         tokio::spawn(async move {
-            let _ = relay(&writer, channel, peer).await;
+            let _ = relay::<CHUNK>(&writer, channel, peer).await;
             let _ = timeout(OPEN_TIMEOUT, writer.close_channel(channel)).await;
         });
         Ok(stream)
@@ -204,10 +212,14 @@ fn load_or_create_key(directory: &Path, name: KeyName<'_>) -> Result<AdbKey> {
     }
 }
 
-async fn relay(writer: &Sender, channel: ChannelId, peer: DuplexStream) -> Result<()> {
+async fn relay<const CHUNK: usize>(
+    writer: &Sender,
+    channel: ChannelId,
+    peer: DuplexStream,
+) -> Result<()> {
     let (mut local_read, mut local_write) = tokio::io::split(peer);
     let mut incoming = vec![0; PACKET];
-    let mut outgoing = [0; 4096];
+    let mut outgoing = [0; CHUNK];
     loop {
         match writer
             .select_channel(channel, &mut incoming, local_read.read(&mut outgoing))

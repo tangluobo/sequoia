@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::{click_app, render_frame_with_events};
 fn fixture() -> anyhow::Result<(tempfile::TempDir, TomatoApp, egui::Context)> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("global.json"),br#"{"sshTerminalFontName":"monospace","sshTerminalFontSize":13,"scrollbackLines":1000,"rdpOpenMode":"WINDOW","uiGrayscaleText":false,"adbExecutablePath":"C:/old/adb.exe","future":{"nested":42}}"#)?;
@@ -105,8 +106,7 @@ fn failed_global_save_keeps_applied_settings_and_the_unsaved_form() -> anyhow::R
 }
 
 fn sidebar_point(app: &mut TomatoApp, ctx: &egui::Context) -> anyhow::Result<egui::Pos2> {
-    let mut out = ctx.run_ui(Default::default(), |ui| app.settings_view(ui));
-    let point = out
+    render_frame_with_events(ctx, app, vec![])
         .shapes
         .iter()
         .find_map(|shape| {
@@ -116,28 +116,19 @@ fn sidebar_point(app: &mut TomatoApp, ctx: &egui::Context) -> anyhow::Result<egu
                 None
             }
         })
-        .ok_or_else(|| anyhow::anyhow!("Missing actual sidebar checkbox"))?;
-    out.textures_delta.clear();
-    Ok(point)
+        .ok_or_else(|| anyhow::anyhow!("Missing actual sidebar checkbox"))
 }
-fn sidebar_click(app: &mut TomatoApp, ctx: &egui::Context, point: egui::Pos2) {
-    for pressed in [true, false] {
-        let input = egui::RawInput {
-            events: vec![
-                egui::Event::PointerMoved(point),
-                egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                },
-            ],
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| app.settings_view(ui));
-        out.textures_delta.clear();
-    }
+
+fn title_settings_click(app: &mut TomatoApp, ctx: &egui::Context) {
+    render_frame_with_events(ctx, app, vec![]);
+    let header = app.layout.header;
+    click_app(
+        ctx,
+        app,
+        egui::pos2(header.right() - 111., header.top() + 13.),
+    );
 }
+
 #[test]
 fn actual_sidebar_checkbox_applies_and_persists_without_saving_other_drafts() -> anyhow::Result<()>
 {
@@ -145,8 +136,13 @@ fn actual_sidebar_checkbox_applies_and_persists_without_saving_other_drafts() ->
     let mut form = Form::from(&app.settings);
     form.ssh_terminal_font_size = 19.;
     app.settings_form = Some(Box::new(form));
+    render_frame_with_events(&ctx, &mut app, vec![]);
+    let navigation = app.layout.nav;
+    let tree = app.layout.sidebar;
+    assert!(navigation.is_positive() && tree.is_positive());
+    title_settings_click(&mut app, &ctx);
     let point = sidebar_point(&mut app, &ctx)?;
-    sidebar_click(&mut app, &ctx, point);
+    click_app(&ctx, &mut app, point);
     assert!(!app.settings.sidebar_visible);
     assert_eq!(app.settings.ssh_terminal_font_size, 13.);
     assert_eq!(
@@ -157,18 +153,32 @@ fn actual_sidebar_checkbox_applies_and_persists_without_saving_other_drafts() ->
         serde_json::from_slice(&std::fs::read(dir.path().join("global.json"))?)?;
     assert_eq!(saved["sidebarVisible"], false);
     assert_eq!(saved["future"]["nested"], 42);
+
+    title_settings_click(&mut app, &ctx);
+    render_frame_with_events(&ctx, &mut app, vec![]);
+    assert_eq!(app.section, 0);
+    assert_eq!(app.layout.nav, egui::Rect::NOTHING);
+    assert_eq!(
+        app.layout.sidebar,
+        tree.translate(egui::vec2(-navigation.width(), 0.))
+    );
+
+    title_settings_click(&mut app, &ctx);
     let point = sidebar_point(&mut app, &ctx)?;
-    sidebar_click(&mut app, &ctx, point);
+    click_app(&ctx, &mut app, point);
     assert!(app.settings.sidebar_visible);
+    render_frame_with_events(&ctx, &mut app, vec![]);
+    assert_eq!(app.layout.nav, navigation);
     Ok(())
 }
 #[test]
 fn sidebar_checkbox_reverts_when_legacy_file_changes_externally() -> anyhow::Result<()> {
     let (dir, mut app, ctx) = fixture()?;
+    title_settings_click(&mut app, &ctx);
     let point = sidebar_point(&mut app, &ctx)?;
     let external = br#"{"sidebarVisible":true,"future":{"external":99}}"#;
     std::fs::write(dir.path().join("global.json"), external)?;
-    sidebar_click(&mut app, &ctx, point);
+    click_app(&ctx, &mut app, point);
     assert!(app.settings.sidebar_visible);
     assert!(app.settings_form.as_ref().unwrap().sidebar_visible);
     assert!(app.error.is_some());

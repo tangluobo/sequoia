@@ -108,15 +108,12 @@ fn title_and_sidebar_bottom_borders_survive_tabs_switches_and_dpi() -> anyhow::R
                         );
                     }
                 }
-                if app.settings.sidebar_visible {
-                    let point =
-                        egui::pos2(app.layout.sidebar.left() + 10.25, header.bottom() - 0.5);
-                    let pixel = solid_pixel(&primitives, point);
-                    assert!(
-                        (pixel[0] - 217.).abs() < 1.1,
-                        "dpi={dpi}, state={state}, sidebar pixel={pixel:?}"
-                    );
-                }
+                let point = egui::pos2(app.layout.sidebar.left() + 10.25, header.bottom() - 0.5);
+                let pixel = solid_pixel(&primitives, point);
+                assert!(
+                    (pixel[0] - 217.).abs() < 1.1,
+                    "dpi={dpi}, state={state}, sidebar pixel={pixel:?}"
+                );
             }
         }
         assert!(

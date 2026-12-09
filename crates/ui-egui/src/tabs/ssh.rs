@@ -700,7 +700,7 @@ impl Workspace {
                             change,
                         },
                     );
-                    if !background_image {
+                    if !(background_image || listing && self.document_active.is_some()) {
                         self.panes.entry(section).or_default().status = "正在执行…".into();
                     }
                 }

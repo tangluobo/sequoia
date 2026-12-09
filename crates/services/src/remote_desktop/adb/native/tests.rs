@@ -3,6 +3,7 @@ use tokio::net::TcpListener;
 
 const VIDEO: &[u8] = include_bytes!("../../../../tests/fixtures/adb/red64x48.scrcpy");
 const JAR: &[u8] = include_bytes!("../../../../assets/adb/scrcpy-server-v3.3.4.jar");
+const APK_LEN: usize = PACKET + 251;
 
 #[test]
 fn wireless_pairing_validates_the_pairing_port_and_keeps_the_code_private() -> Result<()> {
@@ -103,6 +104,8 @@ async fn serve(listener: TcpListener, key: Vec<u8>, image: Vec<u8>) -> Result<()
     let mut video_opened = false;
     let mut server_socket = None;
     let mut remote_jar = String::new();
+    let mut apk_channel = None;
+    let mut apk_received = 0;
     loop {
         let packet = receive(&mut socket).await?;
         match &packet.name {
@@ -125,6 +128,9 @@ async fn serve(listener: TcpListener, key: Vec<u8>, image: Vec<u8>) -> Result<()
                     match service {
                         "sync:" => {}
                         "exec:sh" => control = next,
+                        s if s == format!("exec:cmd package install -r -S {APK_LEN}") => {
+                            apk_channel = Some(next);
+                        }
                         s if s.contains("screencap -d 0 -p") => {
                             send(&mut socket, b"WRTE", next, packet.local, &image).await?;
                         }
@@ -147,6 +153,26 @@ async fn serve(listener: TcpListener, key: Vec<u8>, image: Vec<u8>) -> Result<()
             }
             b"WRTE" => {
                 send(&mut socket, b"OKAY", packet.remote, packet.local, &[]).await?;
+                if Some(packet.remote) == apk_channel {
+                    assert!(
+                        packet.data.iter().enumerate().all(|(offset, byte)| {
+                            *byte == ((apk_received + offset) % 251) as u8
+                        })
+                    );
+                    apk_received += packet.data.len();
+                    assert!(apk_received <= APK_LEN);
+                    if apk_received == APK_LEN {
+                        send(
+                            &mut socket,
+                            b"WRTE",
+                            packet.remote,
+                            packet.local,
+                            b"Success\n",
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
                 if packet.remote == control {
                     assert!(std::str::from_utf8(&packet.data)?.contains("input 'keyevent' '3'"));
                     send(
@@ -174,7 +200,13 @@ async fn serve(listener: TcpListener, key: Vec<u8>, image: Vec<u8>) -> Result<()
                     .await?;
                 }
             }
-            b"CLSE" => send(&mut socket, b"CLSE", packet.remote, packet.local, &[]).await?,
+            b"CLSE" => {
+                if Some(packet.remote) == apk_channel {
+                    assert_eq!(apk_received, APK_LEN);
+                    apk_channel = None;
+                }
+                send(&mut socket, b"CLSE", packet.remote, packet.local, &[]).await?;
+            }
             b"OKAY" => {}
             _ => anyhow::bail!("Unexpected ADB packet {:?}", packet.name),
         }
@@ -207,7 +239,7 @@ fn uploaded_jar(mut bytes: &[u8]) -> Result<Option<(String, Vec<u8>)>> {
 }
 
 #[tokio::test]
-async fn native_adb_authorizes_and_uses_one_socket_for_png_control_and_scrcpy() -> Result<()> {
+async fn native_adb_uses_one_socket_for_png_control_apk_and_scrcpy() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().to_owned();
     let key = tokio::task::spawn_blocking(move || {
@@ -227,8 +259,10 @@ async fn native_adb_authorizes_and_uses_one_socket_for_png_control_and_scrcpy() 
         serve(listener, key.public_key_wire().to_vec(), encoded).await
     }));
     let key = store::load(directory.path(), &mut OsRng, KeyName::new("Tomato@test")?)?;
-    timeout(Duration::from_secs(12), async {
+    let mut stage = "authenticate";
+    timeout(Duration::from_secs(45), async {
         let transport = Transport::authenticate(TcpStream::connect(address).await?, key).await?;
+        stage = "read PNG";
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (ready, frame) = tokio::sync::oneshot::channel();
         let ready = Mutex::new(Some(ready));
@@ -245,17 +279,48 @@ async fn native_adb_authorizes_and_uses_one_socket_for_png_control_and_scrcpy() 
             shared.lock().unwrap().frame.as_ref().unwrap().pixels.len(),
             4
         );
+        stage = "send input";
         Control::open(&transport)
             .await?
             .send("'keyevent' '3'")
             .await?;
+        stage = "install APK";
+        let apk = directory.path().join("测试 ' 安装包.APK");
+        tokio::fs::write(
+            &apk,
+            (0..APK_LEN)
+                .map(|index| (index % 251) as u8)
+                .collect::<Vec<_>>(),
+        )
+        .await?;
+        let (device, connection_lifetime) =
+            super::super::install::Device::attach(transport.clone());
+        let installer = device.handle();
+        use crate::commands::{Command, CommandHandler, Engine};
+        Engine::default()
+            .execute(Command::AdbInstall {
+                target: Some(installer.clone()),
+                path: apk.clone(),
+            })
+            .await?;
+        drop(connection_lifetime);
+        assert!(
+            installer
+                .install(&apk)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("已断开")
+        );
+        stage = "start and clean up scrcpy";
         let connection = Connection::new("ADB");
         let session = scrcpy::Session::open(&connection, &transport).await?;
         drop(session);
         scrcpy::wait_cleanup().await;
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await
+    .with_context(|| format!("ADB fixture timed out during {stage}"))??;
     timeout(Duration::from_secs(5), fixture).await???;
     Ok(())
 }

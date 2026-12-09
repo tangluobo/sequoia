@@ -225,7 +225,7 @@ pub(super) fn render(
     workspace.external_file_toolbar = external_toolbar;
     if file_page {
         let footer = egui::Rect::from_min_max(egui::pos2(rect.left(), content.bottom()), rect.max);
-        file_footer(ui, footer, workspace, connection);
+        file_footer(ui, footer, workspace, connection, None);
     }
     dialogs::render(ui, workspace);
     if std::mem::take(&mut workspace.reconnect_requested) {
@@ -246,7 +246,12 @@ pub(crate) fn file_footer(
     footer: egui::Rect,
     workspace: &mut Workspace,
     connection: &tomato_core::Connection,
+    save_error: Option<&str>,
 ) {
+    if let Some(error) = save_error {
+        crate::panels::editor::save_error_footer(ui, footer, error);
+        return;
+    }
     ui.painter().rect_filled(footer, 0, Color32::from_gray(248));
     ui.painter().hline(
         footer.x_range(),

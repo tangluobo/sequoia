@@ -115,4 +115,21 @@ mod tests {
         assert!(c.sequence.len() <= 4096);
         assert_eq!(directory(b"7;file:///tmp/%00"), None);
     }
+
+    #[test]
+    fn newline_mode_returns_to_first_column_until_disabled() {
+        let mut control = Control::default();
+        let mut parser = vt100::Parser::new(10, 40, 0);
+
+        control.process(b"a\x1b[2", &mut parser);
+        control.process(b"0h\nb\x0bc\x0cd\r\ne", &mut parser);
+        assert_eq!(parser.screen().contents(), "a\nb\nc\nd\ne");
+        assert_eq!(parser.screen().cursor_position(), (4, 1));
+
+        control.process(b"\x1b[20l\nf", &mut parser);
+        assert_eq!(parser.screen().cursor_position(), (5, 2));
+
+        control.process(b"\x1b[20h\x1bcg\nh", &mut parser);
+        assert_eq!(parser.screen().cursor_position(), (1, 2));
+    }
 }

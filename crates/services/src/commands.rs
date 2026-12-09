@@ -9,6 +9,11 @@ use tomato_core::Connection;
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub enum Command {
     AdbPair(crate::remote_desktop::AdbPairing),
+    AdbInstall {
+        #[serde(skip)]
+        target: Option<crate::remote_desktop::AdbInstaller>,
+        path: PathBuf,
+    },
     GameDungeons {
         path: PathBuf,
         action: crate::game_dungeons::Action,
@@ -311,6 +316,11 @@ impl CommandHandler for Engine {
             Command::AdbPair(request) => Box::pin(async move {
                 request.pair().await?;
                 Ok(Output::Text("无线配对成功".into()))
+            }),
+            Command::AdbInstall { target, path } => Box::pin(async move {
+                let target = target.ok_or_else(|| anyhow::anyhow!("请先连接 ADB 设备"))?;
+                target.install(&path).await?;
+                Ok(Output::Text("APK 安装成功".into()))
             }),
             Command::GameDungeons {
                 path,

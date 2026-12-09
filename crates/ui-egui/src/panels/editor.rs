@@ -9,6 +9,31 @@ pub(crate) use preview::print_document;
 mod rectangle;
 pub(super) use highlight::ensure_bold_cjk;
 
+pub(super) fn save_error_footer(ui: &mut Ui, rect: egui::Rect, error: &str) {
+    ui.painter().rect_filled(rect, 0., Color32::from_gray(248));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.top(),
+        egui::Stroke::new(1., Color32::from_gray(221)),
+    );
+    let mut footer = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(8., 0.)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    footer.set_clip_rect(rect.intersect(ui.clip_rect()));
+    footer
+        .add(
+            egui::Label::new(
+                RichText::new(error)
+                    .size(11.)
+                    .color(Color32::from_rgb(180, 70, 40)),
+            )
+            .truncate(),
+        )
+        .on_hover_text(error);
+}
+
 pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     let Panel::Editor {
         path,
@@ -19,15 +44,7 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     else {
         return None;
     };
-    if path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| {
-            ["md", "markdown", "mdown", "mkd"]
-                .iter()
-                .any(|v| ext.eq_ignore_ascii_case(v))
-        })
-    {
+    if crate::tabs::markdown::is_markdown(path) {
         return markdown::render(ui, tab);
     }
     let editor_id = ui.make_persistent_id(("document-editor", &tab.id));

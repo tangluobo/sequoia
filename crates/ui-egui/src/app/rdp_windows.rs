@@ -16,7 +16,7 @@ pub(super) enum Action {
     Minimize,
 }
 pub(super) fn viewport(id: &str) -> egui::ViewportId {
-    egui::ViewportId::from_hash_of(("rdp-window", id))
+    Window::viewport_id(id)
 }
 pub(super) fn global_mode(settings: &SettingsState) -> &str {
     settings

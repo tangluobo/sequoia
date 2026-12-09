@@ -145,6 +145,7 @@ enum Purpose {
     Certificate,
     CertificateBuckets,
     Normal,
+    TableSave,
     QuerySave {
         result: usize,
         generation: u64,

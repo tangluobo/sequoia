@@ -180,7 +180,11 @@ impl TomatoApp {
     fn save_sidebar_visibility(&mut self, visible: bool) -> bool {
         let mut next = self.settings.clone();
         next.sidebar_visible = visible;
-        self.persist_settings(next, Page::System)
+        let saved = self.persist_settings(next, Page::System);
+        if saved {
+            self.context.request_repaint();
+        }
+        saved
     }
     fn persist_settings(&mut self, next: SettingsState, page: Page) -> bool {
         match self.preferences.save(&next) {

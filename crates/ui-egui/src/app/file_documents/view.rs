@@ -94,10 +94,15 @@ impl TomatoApp {
                 &mut self.icons,
                 &self.store.connections,
             );
-            if let Panel::Terminal {
-                connection, view, ..
-            } = &mut self.tabs[index].panel
+            if let Ok([editor, owner_tab]) = self.tabs.get_disjoint_mut([child, index])
+                && let Panel::Terminal {
+                    connection, view, ..
+                } = &mut owner_tab.panel
             {
+                let save_error = match &editor.panel {
+                    Panel::Editor { markdown, .. } => markdown.save_error.as_deref(),
+                    _ => None,
+                };
                 let workspace = view.ssh.as_mut().unwrap();
                 if let Some(pane) = workspace
                     .panes
@@ -110,6 +115,7 @@ impl TomatoApp {
                     egui::Rect::from_min_max(egui::pos2(all.left(), content.bottom()), all.max),
                     workspace,
                     connection,
+                    save_error,
                 );
                 crate::panels::terminal::tools::file_dialogs(ui, workspace);
             }

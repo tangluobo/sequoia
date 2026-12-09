@@ -24,20 +24,20 @@ pub(super) fn paint(
         egui::FontFamily::Proportional
     };
     let font = egui::FontId::new(11.0, family);
-    let status = if state.saving {
-        if state
+    let status = if let Some(error) = &state.save_error {
+        error
+    } else if state.saving
+        && state
             .editing
             .as_ref()
             .is_some_and(|editing| !editing.deleted.is_empty())
-        {
-            "正在删除数据..."
-        } else {
-            "保存中..."
-        }
-    } else if state
-        .editing
-        .as_ref()
-        .is_some_and(|editing| editing.dirty())
+    {
+        "正在删除数据..."
+    } else if !state.saving
+        && state
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.dirty())
     {
         "有未保存的修改"
     } else {
@@ -70,12 +70,12 @@ pub(super) fn paint(
         Color32::from_gray(34),
     );
     let width = (x - rect.left() - 13.0).max(0.0);
-    let galley = egui::WidgetText::from(
-        RichText::new(status)
-            .font(font)
-            .color(Color32::from_gray(85)),
-    )
-    .into_galley(
+    let color = if state.save_error.is_some() {
+        Color32::from_rgb(180, 70, 40)
+    } else {
+        Color32::from_gray(85)
+    };
+    let galley = egui::WidgetText::from(RichText::new(status).font(font).color(color)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         width,
@@ -84,6 +84,14 @@ pub(super) fn paint(
     ui.painter().galley(
         egui::pos2(rect.left() + 5.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        Color32::from_gray(85),
+        color,
     );
+    if let Some(error) = &state.save_error {
+        ui.interact(
+            egui::Rect::from_min_max(rect.min, egui::pos2(x, rect.bottom())),
+            ui.id().with("query-save-error"),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(error);
+    }
 }

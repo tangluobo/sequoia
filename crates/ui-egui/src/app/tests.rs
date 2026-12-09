@@ -475,7 +475,7 @@ fn render_frame(ctx: &egui::Context, app: &mut TomatoApp) -> bool {
     painted
 }
 
-fn render_frame_with_events(
+pub(super) fn render_frame_with_events(
     ctx: &egui::Context,
     app: &mut TomatoApp,
     events: Vec<egui::Event>,
@@ -493,7 +493,11 @@ fn render_frame_with_events(
     output
 }
 
-fn click_app(ctx: &egui::Context, app: &mut TomatoApp, position: egui::Pos2) -> egui::FullOutput {
+pub(super) fn click_app(
+    ctx: &egui::Context,
+    app: &mut TomatoApp,
+    position: egui::Pos2,
+) -> egui::FullOutput {
     let mut output = render_frame_with_events(
         ctx,
         app,
@@ -1001,10 +1005,13 @@ fn save_before_close_waits_for_success_and_keeps_failed_edits_open() -> anyhow::
         markdown.close_after_save = true;
     }
     app.handle_intent(&id, Intent::Save(path, "keep failed edits".into()));
-    assert!(drain(&mut app).is_err());
+    drain(&mut app)?;
     assert_eq!(app.tabs.len(), 1);
+    assert!(app.tabs[0].error.is_none());
     assert!(
-        matches!(&app.tabs[0].panel,Panel::Editor{text,markdown,..} if text=="keep failed edits"&&!markdown.close_after_save)
+        matches!(&app.tabs[0].panel, Panel::Editor { text, markdown, .. }
+            if text == "keep failed edits" && !markdown.close_after_save
+                && markdown.save_error.is_some())
     );
     Ok(())
 }

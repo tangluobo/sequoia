@@ -36,6 +36,7 @@ pub fn query_connection(
 #[derive(Default)]
 pub struct Workbench {
     pub failure: Option<Failure>,
+    pub(crate) save_error: Option<String>,
     pub session_lost: bool,
     pub browser: Option<Box<super::database_objects::window::Draft>>,
     pub designer: Option<Box<super::table_design::Draft>>,
@@ -222,6 +223,7 @@ impl Workbench {
         }
     }
     fn receive_page(&mut self, page: TablePage) {
+        self.save_error = None;
         self.table_view.reset_scroll |= self
             .page
             .as_ref()
@@ -394,16 +396,17 @@ impl Workbench {
                 affected,
             } => self.remove_rows(&table, rows, affected),
             DatabaseOutput::Applied {
-                affected,
                 page,
                 refresh_error,
+                ..
             } => {
                 self.clear_changes();
                 self.needs_refresh = page.is_none();
                 if let Some(page) = page {
                     self.receive_page(page);
                 }
-                self.status = refresh_error.unwrap_or_else(|| format!("已保存 {affected} 行修改"));
+                self.save_error = refresh_error;
+                self.status.clear();
             }
             DatabaseOutput::Transaction(active) => self.transaction = active,
         }

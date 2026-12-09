@@ -37,11 +37,11 @@ struct Controls {
 }
 
 impl LocalTerminal {
-    pub fn start(connection: &Connection) -> Result<Self> {
+    pub fn start(connection: &Connection, (rows, cols): (u16, u16)) -> Result<Self> {
         let system = native_pty_system();
         let pair = system.openpty(PtySize {
-            rows: 32,
-            cols: 120,
+            rows,
+            cols,
             pixel_width: 0,
             pixel_height: 0,
         })?;

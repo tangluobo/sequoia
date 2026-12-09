@@ -160,7 +160,18 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     if state.find {
         super::find::render(ui, state, text, editor_id, now);
     }
-    let bounds = ui.available_rect_before_wrap();
+    let available = ui.available_rect_before_wrap();
+    let mut bounds = available;
+    if !state.file_embedded
+        && let Some(error) = &state.save_error
+    {
+        bounds.max.y = (available.bottom() - 24.).max(available.top());
+        super::save_error_footer(
+            ui,
+            egui::Rect::from_min_max(bounds.left_bottom(), available.max),
+            error,
+        );
+    }
     let mut image = None;
     if state.mode != Mode::Preview {
         let edit = if state.mode == Mode::Split {
@@ -323,7 +334,7 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
             image = preview::render(ui, state);
         });
     }
-    ui.advance_cursor_after_rect(bounds);
+    ui.advance_cursor_after_rect(available);
     if intent.is_none()
         && !tab.busy
         && !state.pending
