@@ -126,9 +126,12 @@ pub fn render_with_connections(
     let sql_editor = matches!(&tab.panel,Panel::Sql {workbench,..}if workbench.table.is_none());
     let designer = matches!(&tab.panel, Panel::Sql {workbench,..} if workbench.designer.is_some());
     let sql_table = matches!(&tab.panel, Panel::Sql {workbench,..} if workbench.table.is_some());
+    let terminal_shell = matches!(&tab.panel, Panel::Terminal { view, .. }
+        if view.ssh.as_ref().is_none_or(|workspace| workspace.standalone.is_none()));
     if !sql_editor
         && !designer
         && !sql_table
+        && !terminal_shell
         && let Some(error) = &tab.error
     {
         ui.colored_label(Color32::from_rgb(220, 80, 80), error);

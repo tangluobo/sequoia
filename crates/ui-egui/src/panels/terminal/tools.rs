@@ -15,6 +15,15 @@ mod storage;
 mod table;
 mod transfer;
 pub(super) use transfer::choose as choose_transfer;
+const TOOLBAR_SECTIONS: [Section; 4] = [
+    Section::Monitor,
+    Section::Files,
+    Section::Ports,
+    Section::Docker,
+];
+const TOOL_BUTTON_WIDTH: f32 = 28.;
+pub(super) const TOOLBAR_WIDTH: f32 = TOOLBAR_SECTIONS.len() as f32 * TOOL_BUTTON_WIDTH;
+
 pub(super) fn toolbar(
     ui: &mut Ui,
     bar: egui::Rect,
@@ -22,17 +31,12 @@ pub(super) fn toolbar(
     icons: &mut crate::icons::Icons,
     enabled: bool,
 ) {
-    for (i, section) in [
-        Section::Monitor,
-        Section::Files,
-        Section::Ports,
-        Section::Docker,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, section) in TOOLBAR_SECTIONS.into_iter().enumerate() {
         let rect = egui::Rect::from_center_size(
-            egui::pos2(bar.right() - 14. - i as f32 * 28., bar.center().y),
+            egui::pos2(
+                bar.right() - TOOL_BUTTON_WIDTH / 2. - i as f32 * TOOL_BUTTON_WIDTH,
+                bar.center().y,
+            ),
             egui::vec2(24., 20.),
         );
         let response = ui

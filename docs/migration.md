@@ -46,6 +46,10 @@ Windows 安装器从已校验的 NSIS 压缩包解压到本次构建的临时目
 
 1.0.3 发布打包。macOS 构建在测试后释放调试产物，DMG 在应用文件大小之外预留文件系统空间。Intel 与 Apple Silicon 安装盘沿用拖入「应用程序」的布局。
 
+SSH 终端交互。点击或拖动终端滚动条后可接着输入，切回终端标签时自动恢复键盘焦点。查看历史时保留滚动位置，开始输入时回到最新输出。
+
+SSH 终端断开和操作失败统一在底部状态栏显示，终端画面无需调整位置。较长的错误可在状态栏悬停查看。
+
 # Oracle 自有表的主键元数据（1764 发布）
 
 XE 21c 的工具栏回归停在首次打开表，备份窗口尚未建立。数据库会话在 SQL ID `bjyhsh6dn94na` 上等待 CPU 调度。该 ID 与当前驱动发出的按所有者、表名过滤 `ALL_CONSTRAINTS` 的主键查询相符。证据见 `target/oracle-xe-fixture-1762-diagnostic/oracle-ui.log` 与 `target/oracle-xe-fixture-1762-diagnostic/sessions.log`。

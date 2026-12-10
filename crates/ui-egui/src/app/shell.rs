@@ -644,6 +644,9 @@ impl TomatoApp {
         keep_focus
     }
     pub(super) fn workspace_view(&mut self, ui: &mut Ui, tabs_visible: bool) {
+        let active_key = ui.make_persistent_id("last-visible-tab");
+        let last_active = ui.data(|data| data.get_temp::<egui::Id>(active_key));
+        let mut tab_clicked = false;
         let mut close = None;
         let mut refresh_redis = None;
         let mut refresh_objects = None;
@@ -676,12 +679,7 @@ impl TomatoApp {
                 strip.min,
                 strip.max - egui::vec2(if overflowing { 26. } else { 0. }, 0.),
             );
-            let active_key = ui.make_persistent_id("last-visible-tab");
-            let changed = ui
-                .ctx()
-                .data(|data| data.get_temp::<String>(active_key))
-                .as_deref()
-                != self.active.as_deref();
+            let changed = last_active != self.active.as_deref().map(egui::Id::new);
             ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(list));
                 ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -698,6 +696,7 @@ impl TomatoApp {
                             if header.close { close = Some(tab.id.clone()); }
                             if response.clicked() {
                                 self.active = Some(tab.id.clone());
+                                tab_clicked = true;
                             }
                             response.context_menu(|ui|{
                                 if let Some(action)=super::file_tabs::menu(ui,tab){file_action=Some((tab.id.clone(),action));}
@@ -722,9 +721,8 @@ impl TomatoApp {
                     });
                 });
             });
-            if let Some(active) = &self.active {
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(active_key, active.clone()));
+            if let Some(active) = self.active.as_deref().map(egui::Id::new) {
+                ui.data_mut(|data| data.insert_temp(active_key, active));
             }
             if overflowing {
                 self.tab_overflow(
@@ -796,6 +794,11 @@ impl TomatoApp {
                 && !matches!(&tab.panel,Panel::NativeDesktop{view,..}if view.window.is_some())
         }) {
             let id = self.tabs[index].id.clone();
+            if (tab_clicked || last_active != Some(egui::Id::new(&id)))
+                && let Panel::Terminal { view, .. } = &mut self.tabs[index].panel
+            {
+                view.focused_once = false;
+            }
             self.load_object_tab(&id);
             let intent = ui
                 .push_id(&id, |ui| {

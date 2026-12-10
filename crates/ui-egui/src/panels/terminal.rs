@@ -3,6 +3,7 @@ mod input;
 mod interaction_tests;
 mod paint;
 mod selection;
+mod status_bar;
 pub(crate) mod tools;
 mod viewport;
 use super::*;
@@ -26,7 +27,8 @@ pub(super) fn render(
     let mut intent = None;
     let status = session.status();
     let transfer = session.transfer_state();
-    if let Status::Failed(error) = &status {
+    let standalone = view.ssh.as_ref().is_some_and(|w| w.standalone.is_some());
+    if standalone && let Status::Failed(error) = &status {
         ui.colored_label(Color32::RED, error);
     }
     let bounds = ui.available_rect_before_wrap();
@@ -34,7 +36,6 @@ pub(super) fn render(
         bounds.min,
         egui::pos2(bounds.right(), (bounds.bottom() - 23.0).max(bounds.top())),
     );
-    let standalone = view.ssh.as_ref().is_some_and(|w| w.standalone.is_some());
     if let Some(workspace) = &mut view.ssh {
         tools::choose_transfer(session, workspace, &transfer);
         if !workspace.visible.is_empty() {
@@ -87,7 +88,9 @@ pub(super) fn render(
         );
         terminal.max.x -= 12.;
         let old = parser.screen().scrollback();
-        viewport::scrollbar(ui, parser, track);
+        if viewport::scrollbar(ui, parser, track) {
+            view.focused_once = false;
+        }
         if old != parser.screen().scrollback() {
             view.paused_output = parser.screen().scrollback() > 0;
         }
@@ -98,13 +101,11 @@ pub(super) fn render(
         egui::Sense::click_and_drag(),
     );
     ui.advance_cursor_after_rect(bounds);
-    input::focus_terminal(ui, &response, view, status == Status::Ready, standalone);
-    if !standalone
-        && !response.has_focus()
-        && (response.clicked() || response.secondary_clicked() || response.drag_started())
-    {
-        response.request_focus();
+    if response.clicked() || response.secondary_clicked() || response.drag_started() {
+        view.focused_once = false;
     }
+    let accepts_input = matches!(status, Status::Ready | Status::Exited | Status::Failed(_));
+    input::focus_terminal(ui, &response, view, accepts_input, standalone);
     if !response.has_focus() {
         view.composition.clear();
     }
@@ -259,43 +260,14 @@ pub(super) fn render(
     }
     let bar = egui::Rect::from_min_max(egui::pos2(bounds.left(), terminal.bottom()), bounds.max);
     if !standalone {
-        ui.painter()
-            .rect_filled(bar, 0, Color32::from_rgb(255, 255, 251));
-        ui.painter().hline(
-            bar.x_range(),
-            bar.top(),
-            egui::Stroke::new(1.0, Color32::from_gray(224)),
-        );
-        let label = match &status {
-            Status::Connecting => "连接中…",
-            Status::Ready => match transfer.upload() {
-                Some(true) => "ZModem 上传中...",
-                Some(false) => "ZModem 下载中...",
-                None => "已连接",
-            },
-            Status::Authentication { .. } => "等待认证",
-            Status::Exited | Status::Failed(_) => "未连接",
-        };
-        ui.painter().circle_filled(
-            egui::pos2(bar.left() + 14.0, bar.center().y),
-            4.0,
-            if status == Status::Ready {
-                Color32::from_rgb(76, 175, 80)
-            } else {
-                Color32::RED
-            },
-        );
-        ui.painter().text(
-            egui::pos2(bar.left() + 25.0, bar.center().y),
-            egui::Align2::LEFT_CENTER,
-            format!(
-                "{label}    {}@{}:{}    UTF-8",
-                connection.text("username"),
-                connection.text("host"),
-                connection.number("port")
-            ),
-            egui::FontId::proportional(11.0),
-            Color32::from_gray(51),
+        status_bar::render(
+            ui,
+            bar,
+            connection,
+            &status,
+            transfer.upload(),
+            tab.error.as_deref(),
+            view.ssh.is_some(),
         );
         if let Some(workspace) = &mut view.ssh {
             tools::toolbar(ui, bar, workspace, icons, status == Status::Ready);
@@ -370,7 +342,7 @@ pub(super) fn render(
     if menu.is_some_and(|menu| menu.inner) && !standalone {
         // A click on a popup item can take focus away from the terminal.
         view.focused_once = false;
-        input::focus_terminal(ui, &response, view, status == Status::Ready, standalone);
+        input::focus_terminal(ui, &response, view, accepts_input, standalone);
         view.cursor.reset(ui.input(|input| input.time));
         ui.ctx().request_repaint();
     }

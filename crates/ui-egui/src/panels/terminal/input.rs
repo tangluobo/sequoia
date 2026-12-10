@@ -30,7 +30,7 @@ pub(super) fn focus_terminal(
     ui: &egui::Ui,
     response: &egui::Response,
     view: &mut crate::tabs::terminal::TerminalViewState,
-    ready: bool,
+    accepts_input: bool,
     standalone: bool,
 ) {
     let modal = ui.memory(|memory| {
@@ -45,9 +45,10 @@ pub(super) fn focus_terminal(
         view.focused_once = false;
         return;
     }
-    if ready && !standalone && !view.focused_once {
+    if accepts_input && !standalone && !view.focused_once {
         if !ui.memory(|m| m.has_focus(response.id)) {
             response.request_focus();
+            view.cursor.reset(ui.input(|input| input.time));
         }
         // egui only installs a focus lock after a widget held focus in the
         // preceding frame. Keep activation pending until that lock can stick.

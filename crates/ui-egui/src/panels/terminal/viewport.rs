@@ -1,8 +1,8 @@
 //! JavaFX terminal's 12 px scrollbar; borrows the existing history.
-pub(super) fn scrollbar(ui: &egui::Ui, parser: &mut vt100::Parser, track: egui::Rect) {
+pub(super) fn scrollbar(ui: &egui::Ui, parser: &mut vt100::Parser, track: egui::Rect) -> bool {
     let history = parser.screen().history_len();
     if history == 0 {
-        return;
+        return false;
     }
     let rows = usize::from(parser.screen().size().0);
     let height = (track.height() * rows as f32 / (history + rows) as f32)
@@ -59,4 +59,5 @@ pub(super) fn scrollbar(ui: &egui::Ui, parser: &mut vt100::Parser, track: egui::
         });
         ui.ctx().request_repaint();
     }
+    response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped()
 }

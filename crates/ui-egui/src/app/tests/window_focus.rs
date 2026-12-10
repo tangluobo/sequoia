@@ -210,6 +210,113 @@ fn terminal_window_maximize_and_restore_keep_the_keyboard() -> anyhow::Result<()
 }
 
 #[test]
+fn terminal_scrollbar_and_workspace_tabs_restore_input_without_a_text_area_click()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = app_at(&directory.path().join("connections.json"))?;
+    for title in ["终端一", "终端二"] {
+        let mut connection = Connection::new("LOCAL_TERMINAL");
+        connection.set("terminalType", "cmd");
+        connection.set(
+            "localDirectoryPath",
+            directory.path().to_string_lossy().as_ref(),
+        );
+        let mut tab = tabs::create_tab(connection, app.runtime.as_ref().map(|rt| rt.handle()))?;
+        tab.title = title.into();
+        if let Panel::Terminal { session, .. } = &mut tab.panel {
+            session.write("\x1b[1;1R")?;
+        }
+        app.tabs.push(tab);
+    }
+    app.active = Some(app.tabs[0].id.clone());
+    wait_for_terminal(&mut app, ">");
+    if let Panel::Terminal { parser, .. } = &mut app.tabs[0].panel {
+        for _ in 0..180 {
+            parser.process(b"scrollback fixture\r\n");
+        }
+    }
+    let output = frame(&mut app, false, vec![]);
+    let terminal = output
+        .platform_output
+        .ime
+        .expect("active terminal IME")
+        .rect;
+    let track = egui::pos2(terminal.right() + 6., terminal.top() + 30.);
+    assert!(click(&mut app, false, track).platform_output.ime.is_some());
+    assert!(matches!(&app.tabs[0].panel, Panel::Terminal { parser, .. }
+        if parser.screen().scrollback() > 0));
+    assert!(
+        input(&mut app, false, "after-click")
+            .platform_output
+            .ime
+            .is_some()
+    );
+    assert!(matches!(&app.tabs[0].panel, Panel::Terminal { parser, .. }
+        if parser.screen().scrollback() == 0));
+
+    let thumb = egui::pos2(track.x, terminal.bottom() - 7.);
+    let end = egui::pos2(track.x - 30., terminal.top() + 100.);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        false,
+        vec![Event::PointerMoved(thumb), button(thumb, true)],
+    );
+    frame(&mut app, false, vec![Event::PointerMoved(end)]);
+    assert!(
+        frame(&mut app, false, vec![button(end, false)])
+            .platform_output
+            .ime
+            .is_some()
+    );
+    assert!(matches!(&app.tabs[0].panel, Panel::Terminal { parser, .. }
+        if parser.screen().scrollback() > 0));
+    assert!(
+        input(&mut app, false, "after-drag")
+            .platform_output
+            .ime
+            .is_some()
+    );
+
+    for (title, typed) in [("终端二", "in-second"), ("终端一", "back-in-first")] {
+        let output = frame(&mut app, false, vec![]);
+        let header = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == title => {
+                    Some(text.pos + text.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .expect("terminal tab label");
+        assert!(click(&mut app, false, header).platform_output.ime.is_some());
+        assert_eq!(active_terminal(&app).title, title);
+        assert!(input(&mut app, false, typed).platform_output.ime.is_some());
+    }
+    for (index, expected) in ["after-clickafter-dragback-in-first", "in-second"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            matches!(&app.tabs[index].panel, Panel::Terminal { view, .. }
+            if view.input_line == expected)
+        );
+    }
+    for tab in app.tabs.drain(..) {
+        if let Panel::Terminal { session, .. } = tab.panel {
+            app.runtime.as_ref().unwrap().block_on(session.shutdown());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "run from the disposable SSH workspace fixture with its isolated profile"]
 fn container_terminal_window_maximize_and_restore_send_input_over_ssh() -> anyhow::Result<()> {
     let profile = std::env::var_os("TOMATO_DATA_DIR")
