@@ -11,7 +11,7 @@ $exe=Join-Path $probe 'tomato.exe';Copy-Item -LiteralPath $Executable -Destinati
 if((Get-FileHash -LiteralPath $exe).Hash -ne $sha){throw 'GUI changed while copying'}
 $shared=Join-Path $env:USERPROFILE '.tomato/connections.json';$before=(Get-FileHash -LiteralPath $shared).Hash
 $captures=@()
-$keys=@('TEMP','TMP','TOMATO_DATA_DIR','TOMATO_UI_PREVIEW','TOMATO_DEVELOPMENT_STATE','TOMATO_UI_CAPTURE','TOMATO_UI_CAPTURE_FRAMES','TOMATO_UI_CAPTURE_DELAY_MS','WGPU_BACKEND')
+$keys=@('TEMP','TMP','GIT_CEILING_DIRECTORIES','TOMATO_DATA_DIR','TOMATO_UI_PREVIEW','TOMATO_DEVELOPMENT_STATE','TOMATO_UI_CAPTURE','TOMATO_UI_CAPTURE_FRAMES','TOMATO_UI_CAPTURE_DELAY_MS','WGPU_BACKEND')
 $previous=@{};foreach($key in $keys){$previous[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
 try {
 foreach($state in $States){
@@ -26,8 +26,8 @@ foreach($state in $States){
     $config=@{projects=@(@{name='示例项目';projectType='MAVEN_NODE';path=$project;runType='JAVA';runTarget='demo.App';activeProfiles=@();jdkId=$null;nodeId=$null});runtimes=@();buildTools=@()}
     $config|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $profile 'development.json') -Encoding utf8NoBOM
     $configHash=(Get-FileHash -LiteralPath (Join-Path $profile 'development.json')).Hash
-    & git -C $project init --template= -q
-    if($LASTEXITCODE){throw 'Owned project git init failed'}
+    # Keep Git discovery inside the fixture so the preview cannot use the Tomato checkout.
+    $env:GIT_CEILING_DIRECTORIES=$profile
     $env:TEMP=Join-Path $workspace 'target/build-temp';$env:TMP=$env:TEMP
     $env:TOMATO_DATA_DIR=$profile;$env:TOMATO_UI_PREVIEW=$Feature;$env:TOMATO_DEVELOPMENT_STATE=$state
     $env:TOMATO_UI_CAPTURE=Join-Path $probe ($state+'.png');$env:TOMATO_UI_CAPTURE_FRAMES='1';$env:WGPU_BACKEND='vulkan'

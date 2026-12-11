@@ -177,12 +177,11 @@ impl Databases {
 }
 
 fn query_row_limit(connection: &Connection) -> usize {
-    let limit =
-        usize::try_from(connection.number("queryRowLimit")).unwrap_or(limits::DEFAULT_QUERY_ROWS);
-    if limit == 0 {
-        limits::DEFAULT_QUERY_ROWS
-    } else {
-        limit.min(limits::MAX_QUERY_ROWS)
+    match connection.number("queryRowLimit") {
+        0 => usize::MAX,
+        limit => usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .min(limits::MAX_QUERY_ROWS),
     }
 }
 fn cell(row: &AnyRow, index: usize) -> Result<Option<String>> {

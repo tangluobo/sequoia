@@ -45,8 +45,8 @@ async fn load(
         "Preview is not the executed page plan"
     );
     ensure!(
-        !page.sql.split(" FROM ").next().unwrap().contains("CAST"),
-        "Projection must retain native columns"
+        page.sql.starts_with("SELECT * FROM "),
+        "Table pages must use SELECT *"
     );
     Ok(page)
 }

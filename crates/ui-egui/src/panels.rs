@@ -137,17 +137,16 @@ pub fn render_with_connections(
         ui.colored_label(Color32::from_rgb(220, 80, 80), error);
         ui.separator();
     }
+    let table_data = matches!(&tab.panel, Panel::Sql { workbench, .. }
+        if workbench.table.is_some() && !workbench.structure);
     let owns_progress = sql_editor
         || designer
+        || table_data
         || matches!(&tab.panel, Panel::Editor { path, markdown, .. }
             if markdown.saving && crate::tabs::markdown::is_markdown(path))
         || matches!(&tab.panel, Panel::Mongo { .. } | Panel::Redis { .. })
         || matches!(&tab.panel,Panel::Tool(tool) if matches!(tool.kind.as_str(),"hosts_file"|"trae_session"|"resource_extractor"|"music_downloader"|"game_dungeons"));
-    // Keep the loaded grid in place during refreshes; `busy` still guards edits
-    // and duplicate requests, and failures still use the error display above.
-    let loaded_table = matches!(&tab.panel, Panel::Sql { workbench, .. }
-        if workbench.table.is_some() && workbench.page.is_some());
-    if tab.busy && !owns_progress && !loaded_table {
+    if tab.busy && !owns_progress {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("正在处理…");

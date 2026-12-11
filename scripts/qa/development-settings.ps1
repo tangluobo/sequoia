@@ -12,7 +12,7 @@ $hash=(Get-FileHash -LiteralPath $Executable).Hash
 $exe=Join-Path $probe 'tomato.exe';Copy-Item -LiteralPath $Executable -Destination $exe
 if((Get-FileHash -LiteralPath $exe).Hash -ne $hash){throw 'GUI changed while copying'}
 $shared=Join-Path $env:USERPROFILE '.tomato/connections.json';$before=(Get-FileHash -LiteralPath $shared).Hash
-$keys=@('TEMP','TMP','TOMATO_DATA_DIR','TOMATO_UI_PREVIEW','TOMATO_DEVELOPMENT_STATE','TOMATO_UI_CAPTURE','TOMATO_UI_CAPTURE_FRAMES','TOMATO_UI_CAPTURE_DELAY_MS','WGPU_BACKEND')
+$keys=@('TEMP','TMP','GIT_CEILING_DIRECTORIES','TOMATO_DATA_DIR','TOMATO_UI_PREVIEW','TOMATO_DEVELOPMENT_STATE','TOMATO_UI_CAPTURE','TOMATO_UI_CAPTURE_FRAMES','TOMATO_UI_CAPTURE_DELAY_MS','WGPU_BACKEND')
 $previous=@{};foreach($key in $keys){$previous[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
 $captures=@()
 try {
@@ -27,6 +27,7 @@ try {
   $configPath=Join-Path $profile 'development.json';$config|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $configPath -Encoding utf8NoBOM
   $configHash=(Get-FileHash -LiteralPath $configPath).Hash
   $env:TEMP=Join-Path $workspace 'target/build-temp';$env:TMP=$env:TEMP
+  $env:GIT_CEILING_DIRECTORIES=$profile
   $env:TOMATO_DATA_DIR=$profile;$env:TOMATO_UI_PREVIEW='development';$env:TOMATO_DEVELOPMENT_STATE='settings-'+$state
   $env:TOMATO_UI_CAPTURE=Join-Path $probe ($state+'.png');$env:TOMATO_UI_CAPTURE_FRAMES='1';$env:TOMATO_UI_CAPTURE_DELAY_MS='6000';$env:WGPU_BACKEND='vulkan'
   $process=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $probe ($state+'.stdout.log')) -RedirectStandardError (Join-Path $probe ($state+'.stderr.log'))

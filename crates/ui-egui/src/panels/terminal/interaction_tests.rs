@@ -141,6 +141,110 @@ fn mouse_wheel_reaches_deep_history_after_a_real_shell_command() -> anyhow::Resu
 }
 
 #[test]
+fn local_status_bar_opens_ports_without_a_remote_session() -> anyhow::Result<()> {
+    use egui::{Event, Modifiers, PointerButton};
+
+    let directory = tempfile::tempdir()?;
+    let mut connection = tomato_core::Connection::new("LOCAL_TERMINAL");
+    connection.set("terminalType", "cmd");
+    connection.set(
+        "localDirectoryPath",
+        directory.path().to_string_lossy().as_ref(),
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut tab = crate::tabs::create_tab(connection, Some(runtime.handle()))?;
+    let fixture = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = fixture.local_addr()?.port().to_string();
+    let ctx = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.families.insert(
+        egui::FontFamily::Name("java-ui".into()),
+        fonts.families[&egui::FontFamily::Proportional].clone(),
+    );
+    crate::font_assets::install(&ctx, fonts);
+    crate::theme::install(&ctx);
+    let mut icons = crate::icons::Icons::default();
+    let mut frame = |tab: &mut Tab, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 700.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                render(ui, tab, &mut icons);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let click = |frame: &mut dyn FnMut(&mut Tab, Vec<Event>) -> egui::FullOutput, tab: &mut Tab| {
+        let pos = egui::pos2(986., 688.);
+        frame(tab, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                tab,
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    };
+    frame(&mut tab, vec![]);
+    click(&mut frame, &mut tab);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let output = frame(&mut tab, vec![]);
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "端口监听")
+        }));
+        let Panel::Terminal { view, .. } = &tab.panel else {
+            unreachable!()
+        };
+        let state = view.local_ports.as_ref().expect("local ports");
+        assert!(view.ssh.is_none() && state.shown);
+        if !state.busy() {
+            let snapshot = state
+                .snapshot
+                .as_ref()
+                .unwrap_or_else(|| panic!("{:?}", state.notice));
+            let row = snapshot
+                .table
+                .rows
+                .iter()
+                .position(|row| row[0] == "tcp" && row[2] == port)
+                .expect("local TCP fixture");
+            assert!(
+                snapshot.targets[row].is_none(),
+                "protect Tomato's current PID"
+            );
+            break;
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "local ports did not load"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    click(&mut frame, &mut tab);
+    let Panel::Terminal { session, view, .. } = tab.panel else {
+        unreachable!()
+    };
+    assert!(!view.local_ports.as_ref().unwrap().shown);
+    runtime.block_on(session.shutdown());
+    Ok(())
+}
+
+#[test]
 #[ignore = "run from the disposable SSH workspace fixture with its isolated profile"]
 fn clipboard_actions_deliver_follow_up_input_over_ssh() -> anyhow::Result<()> {
     let profile = std::env::var_os("TOMATO_DATA_DIR")

@@ -231,8 +231,8 @@ impl Backend {
             let mut result = super::QueryResult::default();
             // HS2 can close its operation explicitly. Stop after the first
             // omitted row instead of draining an unbounded result set.
-            let mut events = self.events(sql, None, Some(row_limit.saturating_add(1)));
-            while let Some(event) = events.try_next().await? {
+            let mut cursor = self.cursor(sql.to_owned(), None);
+            while let Some(event) = cursor.next().await? {
                 match event {
                     Event::Header(columns) => {
                         result.columns = columns.iter().map(|c| c.name.clone()).collect();
@@ -264,6 +264,9 @@ impl Backend {
                         } else {
                             result.truncated = true;
                         }
+                        if result.truncated {
+                            cursor.limit = Some(cursor.count);
+                        }
                     }
                     Event::Done(affected) => result.affected = affected,
                 }
@@ -290,7 +293,13 @@ impl Backend {
             Ok(sql) => sql,
             Err(error) => return Box::pin(futures_util::stream::once(async { Err(error) })),
         };
-        let cursor = Cursor {
+        Box::pin(futures_util::stream::try_unfold(
+            self.cursor(sql, limit),
+            |mut cursor| async move { Ok(cursor.next().await?.map(|event| (event, cursor))) },
+        ))
+    }
+    fn cursor(&self, sql: String, limit: Option<usize>) -> Cursor {
+        Cursor {
             client: self.client.clone(),
             guard: None,
             sql,
@@ -301,11 +310,7 @@ impl Backend {
             affected: 0,
             count: 0,
             limit,
-        };
-        Box::pin(futures_util::stream::try_unfold(
-            cursor,
-            |mut cursor| async move { Ok(cursor.next().await?.map(|event| (event, cursor))) },
-        ))
+        }
     }
 }
 impl AnyConnectionBackend for Backend {

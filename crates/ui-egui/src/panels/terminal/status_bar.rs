@@ -7,7 +7,7 @@ pub(super) fn render(
     status: &Status,
     uploading: Option<bool>,
     operation_error: Option<&str>,
-    has_toolbar: bool,
+    toolbar_width: f32,
 ) {
     let painter = ui.painter();
     painter.rect_filled(bar, 0., Color32::from_rgb(255, 255, 251));
@@ -39,11 +39,7 @@ pub(super) fn render(
             Color32::RED
         },
     );
-    let right_padding = if has_toolbar {
-        tools::TOOLBAR_WIDTH + 5.
-    } else {
-        5.
-    };
+    let right_padding = toolbar_width + 5.;
     let rect = egui::Rect::from_min_max(
         egui::pos2(bar.left() + 25., bar.top()),
         egui::pos2(bar.right() - right_padding, bar.bottom()),

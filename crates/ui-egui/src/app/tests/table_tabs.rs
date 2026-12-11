@@ -122,8 +122,18 @@ fn structure_and_data_have_independent_tabs_and_structure_never_reads_rows() -> 
         view: false,
     };
     app.open_table(connection.clone(), table.clone(), false);
-    drain(&mut app)?;
     let data_id = app.active.clone().unwrap();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let tab = app.tabs.iter_mut().find(|tab| tab.id == data_id).unwrap();
+        assert!(tab.busy);
+        assert!(matches!(&tab.panel, Panel::Sql { workbench, .. } if workbench.page.is_none()));
+        crate::panels::render(ui, tab, &mut app.icons);
+    });
+    output.textures_delta.clear();
+    assert!(!output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "正在处理…")
+    }));
+    drain(&mut app)?;
     if let Panel::Sql { workbench, .. } = &mut app
         .tabs
         .iter_mut()

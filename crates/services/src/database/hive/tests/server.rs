@@ -482,8 +482,8 @@ async fn native_hive_actor_auth_catalog_page_design_save_refresh_and_close() -> 
                 &[&["3"]],
             ),
             Step::text(
-                "SELECT `id`, `label` FROM `default`.`items` LIMIT 1,1",
-                &["id", "label"],
+                "SELECT * FROM `default`.`items` LIMIT 1,1",
+                &["items.id", "items.label"],
                 &[&["2", "中文"]],
             ),
             describe(false),
@@ -552,10 +552,7 @@ async fn native_hive_actor_auth_catalog_page_design_save_refresh_and_close() -> 
         };
         assert_eq!(page.total, 3);
         assert_eq!(page.rows[0][1], Cell::Text("中文".into()));
-        assert_eq!(
-            page.sql,
-            "SELECT `id`, `label` FROM `default`.`items` LIMIT 1,1"
-        );
+        assert_eq!(page.sql, "SELECT * FROM `default`.`items` LIMIT 1,1");
         let DatabaseOutput::Design(light) = databases
             .workbench(
                 conn,

@@ -5,6 +5,7 @@ pub(super) fn show(
     rows: &[Vec<String>],
     selected: &std::collections::BTreeSet<usize>,
     busy: bool,
+    local_stop: Option<&dyn Fn(usize) -> bool>,
 ) -> Option<&'static str> {
     let mut count = 0;
     let mut running = false;
@@ -31,6 +32,7 @@ pub(super) fn show(
             "复制容器ID",
             "刷新",
         ],
+        Section::Ports if local_stop.is_some() => &["停止", "复制端口", "刷新"],
         Section::Ports => &["停止", "加入防火墙白名单", "复制端口", "刷新"],
         Section::Services => &[
             "启动", "停止", "重启", "启用", "禁用", "状态", "日志", "刷新",
@@ -48,6 +50,10 @@ pub(super) fn show(
         let enabled = !busy
             && if label == "刷新" {
                 true
+            } else if let Some(stoppable) = local_stop
+                && label == "停止"
+            {
+                selected.iter().copied().any(stoppable)
             } else if section == Section::Docker {
                 match label {
                     "启动" => stopped,
@@ -101,7 +107,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                action = show(ui, Section::Docker, rows, selected, false);
+                action = show(ui, Section::Docker, rows, selected, false, None);
             },
         );
         out.textures_delta.clear();

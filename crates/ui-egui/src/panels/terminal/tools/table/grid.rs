@@ -1,16 +1,28 @@
 use super::*;
-use crate::tabs::ssh::Pane;
-pub(super) fn render(
+use std::collections::BTreeSet;
+use tomato_services::terminal::ssh::tools::Table;
+
+pub(in super::super) struct State<'a> {
+    pub selected: &'a mut BTreeSet<usize>,
+    pub anchor: &'a mut Option<usize>,
+    pub widths: &'a mut Option<Box<[f32]>>,
+}
+
+pub(in super::super) fn render(
     ui: &mut Ui,
-    pane: &mut Pane,
-    section: Section,
+    data: &Table,
+    state: State<'_>,
+    visible: &[usize],
     busy: bool,
     bounded: bool,
-) -> (Option<Vec<String>>, Option<String>) {
-    let Some(data) = &pane.table else {
-        ui.label("正在读取…");
-        return (None, None);
-    };
+    local_stop: Option<&dyn Fn(usize) -> bool>,
+) -> (Option<Vec<String>>, Option<&'static str>) {
+    let State {
+        selected,
+        anchor,
+        widths: saved_widths,
+    } = state;
+    let section = data.section;
     let columns = &data.columns;
     let rows = &data.rows;
     let mut widths: Vec<f32> = columns
@@ -33,27 +45,6 @@ pub(super) fn render(
             _ => 90.,
         })
         .collect();
-    let visible: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            section != Section::Ports
-                || r.first().is_some_and(|s| {
-                    (pane.tcp && s.starts_with("tcp")) || (pane.udp && s.starts_with("udp"))
-                })
-        })
-        .map(|(i, _)| i)
-        .collect();
-    if section == Section::Ports && pane.status.starts_with("共 ") {
-        use std::fmt::Write as _;
-        pane.status.clear();
-        let _ = write!(
-            &mut pane.status,
-            "共 {} 个监听端口（总计 {}）",
-            visible.len(),
-            rows.len()
-        );
-    }
     let scroll_width = if bounded && visible.len() as f32 * 24. > ui.available_height() - 24. {
         ui.spacing().scroll.allocated_width()
     } else {
@@ -71,7 +62,7 @@ pub(super) fn render(
             _ => 40.,
         })
         .collect();
-    if let Some(saved) = &pane.manager_widths
+    if let Some(saved) = saved_widths.as_ref()
         && saved.len() == widths.len()
     {
         widths.copy_from_slice(saved);
@@ -92,7 +83,7 @@ pub(super) fn render(
         .show(ui, |ui| {
             let width = widths.iter().sum::<f32>() + 15.;
             let (header, _) = ui.allocate_exact_size(egui::vec2(width, 24.), egui::Sense::hover());
-            resize(ui, header, &mut widths, &minimums, &mut pane.manager_widths);
+            resize(ui, header, &mut widths, &minimums, saved_widths);
             ui.painter().rect_filled(header, 0, Color32::from_gray(245));
             paint_columns(
                 ui,
@@ -124,14 +115,7 @@ pub(super) fn render(
                 let (body, _) =
                     ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
                 let bounds = egui::Rect::from_min_max(body.min - egui::vec2(0., 24.), body.max);
-                selection::update(
-                    ui,
-                    bounds,
-                    &visible,
-                    &mut pane.selected,
-                    &mut pane.anchor,
-                    section,
-                );
+                selection::update(ui, bounds, visible, selected, anchor, section);
                 let clip = body.intersect(ui.clip_rect());
                 let painter = ui.painter().with_clip_rect(clip);
                 let first = ((clip.top() - body.top()) / row_h).floor().max(0.) as usize;
@@ -161,18 +145,18 @@ pub(super) fn render(
                     );
                     let response =
                         ui.interact(rect, ui.make_persistent_id(index), egui::Sense::click());
-                    if pane.selected.contains(&index) || response.hovered() {
+                    if selected.contains(&index) || response.hovered() {
                         ui.painter().rect_filled(
                             rect,
                             0,
-                            if pane.selected.contains(&index) {
+                            if selected.contains(&index) {
                                 crate::theme::TREE_SELECTED
                             } else {
                                 crate::theme::TREE_HOVER
                             },
                         );
                     }
-                    if pane.selected.contains(&index) {
+                    if selected.contains(&index) {
                         let p = rect.left_center() + egui::vec2(5., 0.);
                         ui.painter().add(egui::Shape::convex_polygon(
                             vec![
@@ -191,6 +175,7 @@ pub(super) fn render(
                     );
                     paint_columns(ui, rect.top(), rect.left() + 15., row, &widths, false);
                     if section == Section::Ports
+                        && local_stop.is_none()
                         && let Some(port) = row.get(2).and_then(|p| p.parse::<u16>().ok())
                         && let Some(kind) = management::whitelist(&data.detail, &row[0], port)
                     {
@@ -232,8 +217,10 @@ pub(super) fn render(
                         chosen = Some(row.clone());
                     }
                     response.context_menu(|ui| {
-                        if let Some(label) = menu::show(ui, section, rows, &pane.selected, busy) {
-                            action = Some(label.into());
+                        if let Some(label) =
+                            menu::show(ui, section, rows, selected, busy, local_stop)
+                        {
+                            action = Some(label);
                         }
                     });
                 }

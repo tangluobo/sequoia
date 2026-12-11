@@ -136,6 +136,20 @@ pub(super) async fn describe(
     kind: &str,
     table: &TableId,
 ) -> Result<TableDefinition> {
+    describe_with_scope(conn, kind, table, ColumnScope::All).await
+}
+
+enum ColumnScope {
+    All,
+    Visible,
+}
+
+async fn describe_with_scope(
+    conn: &mut AnyConnection,
+    kind: &str,
+    table: &TableId,
+    scope: ColumnScope,
+) -> Result<TableDefinition> {
     if kind == "ORACLE" {
         return super::oracle::catalog::describe(conn, table).await;
     }
@@ -210,6 +224,14 @@ pub(super) async fn describe(
             )
             .await?
             {
+                let extra = text(&row, 5)?.to_ascii_lowercase();
+                if matches!(scope, ColumnScope::Visible)
+                    && extra
+                        .split_ascii_whitespace()
+                        .any(|flag| flag == "invisible")
+                {
+                    continue;
+                }
                 let comment = text(&row, 7)?;
                 if !comment.is_empty() {
                     let name = text(&row, 0)?;
@@ -217,7 +239,6 @@ pub(super) async fn describe(
                     anyhow::ensure!(comment_bytes <= 256 * 1024, "列注释超过 256 KiB");
                     comments.insert(name, comment);
                 }
-                let extra = text(&row, 5)?.to_ascii_lowercase();
                 let data_type = text(&row, 6)?.to_ascii_lowercase();
                 columns.push(Column {
                     name: text(&row, 0)?,
@@ -315,38 +336,29 @@ pub(super) fn projection(kind: &str, column: &Column) -> Result<String> {
 
 /// The exact statement executed by the table loader, also displayed in its status bar.
 pub fn page_sql(kind: &str, definition: &TableDefinition, request: &PageRequest) -> Result<String> {
-    let dialect = crate::dialect::resolve(kind)?;
     let table = plan::qualified(kind, &request.table)?;
     let limit = request.limit.clamp(1, 1000);
-    let selections = definition
-        .columns
-        .iter()
-        .map(|column| dialect.quote(&column.name))
-        .collect::<Result<Vec<_>>>()?;
     let (predicate, sort) = criteria::clauses(kind, definition, &criteria::effective(request))?;
     if kind == "ORACLE" {
         return Ok(format!(
-            "SELECT {} FROM {table}{predicate}{sort} OFFSET {} ROWS FETCH NEXT {limit} ROWS ONLY",
-            selections.join(", "),
+            "SELECT * FROM {table}{predicate}{sort} OFFSET {} ROWS FETCH NEXT {limit} ROWS ONLY",
             request.offset
         ));
     }
     if kind == "HIVE" {
         return Ok(format!(
-            "SELECT {} FROM {table}{predicate}{sort} LIMIT {},{limit}",
-            selections.join(", "),
+            "SELECT * FROM {table}{predicate}{sort} LIMIT {},{limit}",
             request.offset
         ));
     }
     Ok(format!(
-        "SELECT {} FROM {table}{predicate}{sort} LIMIT {limit} OFFSET {}",
-        selections.join(", "),
+        "SELECT * FROM {table}{predicate}{sort} LIMIT {limit} OFFSET {}",
         request.offset
     ))
 }
 
 async fn page(conn: &mut AnyConnection, kind: &str, mut request: PageRequest) -> Result<TablePage> {
-    let definition = describe(conn, kind, &request.table).await?;
+    let definition = describe_with_scope(conn, kind, &request.table, ColumnScope::Visible).await?;
     let table = plan::qualified(kind, &request.table)?;
     let criteria = criteria::effective(&request);
     let (predicate, _) = criteria::clauses(kind, &definition, &criteria)?;
@@ -656,7 +668,8 @@ impl Databases {
                 Ok(DatabaseOutput::Page(page(conn, kind, request).await?))
             }
             DatabaseAction::DeleteRows { table, rows } => {
-                let definition = describe(conn, kind, &table).await?;
+                let definition =
+                    describe_with_scope(conn, kind, &table, ColumnScope::Visible).await?;
                 let (indices, changes): (Vec<_>, Vec<_>) = rows
                     .into_iter()
                     .map(|(index, original)| (index, RowChange::Delete { original }))
@@ -685,7 +698,8 @@ impl Databases {
                 if table != request.table {
                     bail!("保存目标与刷新目标不一致");
                 }
-                let definition = describe(conn, kind, &table).await?;
+                let definition =
+                    describe_with_scope(conn, kind, &table, ColumnScope::Visible).await?;
                 let affected = apply(conn, kind, &definition, &changes).await?;
                 // A refresh failure must not be reported as a failed write that can
                 // safely be retried. Obtain the refreshed page in the same command.

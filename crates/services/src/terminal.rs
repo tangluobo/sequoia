@@ -1,6 +1,7 @@
 //! Terminal transport adapter: local PTY and native SSH share one UI contract.
 mod desktop;
 mod local;
+pub mod local_ports;
 pub mod ssh;
 use anyhow::Result;
 pub use desktop::launch_desktop;

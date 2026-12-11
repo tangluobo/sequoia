@@ -1,4 +1,27 @@
 use super::script::*;
+
+#[tokio::test]
+async fn editor_queries_keep_all_rows_by_default_and_respect_explicit_sql_limits()
+-> anyhow::Result<()> {
+    let mut db = super::Databases::default();
+    let connection = tomato_core::Connection::new("SQLITE");
+    let query = "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10001) SELECT n FROM seq";
+    let sql = format!("{query};\n{query} LIMIT 3;");
+    let result = db.script(&connection, sql.clone(), Mode::Run).await?;
+    assert_eq!(result.source, sql);
+    let rows = result
+        .row_results()
+        .map(|(_, statement)| &result.results[statement.result.unwrap()])
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].row_count(), 10_001);
+    assert_eq!(rows[0].rows.len(), 10_001);
+    assert!(!rows[0].truncated);
+    assert_eq!(rows[1].rows.len(), 3);
+    assert!(!rows[1].truncated);
+    Ok(())
+}
+
 #[test]
 fn sql_script_information_matches_the_original_java_textarea() {
     let golden: serde_json::Value = serde_json::from_str(include_str!(

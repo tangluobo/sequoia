@@ -1,6 +1,6 @@
 use super::dialogs::confirm;
 use super::*;
-mod grid;
+pub(super) mod grid;
 mod menu;
 mod selection;
 pub(crate) fn selected(workspace: &Workspace, section: Section) -> Vec<Vec<String>> {
@@ -30,36 +30,38 @@ pub(crate) fn render(
     }
     let mut intent = None;
     let busy = workspace.busy(section);
-    if section == Section::Ports {
-        let pane = workspace.panes.entry(section).or_default();
-        ui.spacing_mut().item_spacing.y = 0.;
-        egui::Frame::new()
-            .fill(Color32::from_gray(250))
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 8.;
-                ui.spacing_mut().interact_size.y = 17.;
-                ui.style_mut().override_font_id = Some(crate::theme::java_font(11.));
-                ui.horizontal(|ui| {
-                    ui.label("协议:");
-                    let tcp = ui.checkbox(&mut pane.tcp, "TCP").changed();
-                    let udp = ui.checkbox(&mut pane.udp, "UDP").changed();
-                    if tcp || udp {
-                        pane.selected.clear();
-                        pane.anchor = None;
-                        pane.status = "共 ".into();
-                    }
-                });
-            });
-        ui.spacing_mut().item_spacing.y = 0.;
-    }
     let bounded = workspace.standalone == Some(Section::Ports);
+    let pane = workspace.panes.entry(section).or_default();
+    if section == Section::Ports && ports::filter(ui, &mut pane.tcp, &mut pane.udp) {
+        pane.selected.clear();
+        pane.anchor = None;
+        pane.status = "共 ".into();
+    }
+    let Some(data) = &pane.table else {
+        ui.label("正在读取…");
+        return None;
+    };
+    let visible = if section == Section::Ports {
+        let visible = ports::visible(&data.rows, pane.tcp, pane.udp);
+        if pane.status.starts_with("共 ") {
+            pane.status = ports::count(visible.len(), data.rows.len());
+        }
+        visible
+    } else {
+        (0..data.rows.len()).collect()
+    };
     let (chosen, mut action) = grid::render(
         ui,
-        workspace.panes.entry(section).or_default(),
-        section,
+        data,
+        grid::State {
+            selected: &mut pane.selected,
+            anchor: &mut pane.anchor,
+            widths: &mut pane.manager_widths,
+        },
+        &visible,
         busy,
         bounded,
+        None,
     );
     if let Some(row) = chosen
         && section == Section::Docker
@@ -68,15 +70,15 @@ pub(crate) fn render(
             .get(3)
             .is_some_and(|s| s.to_ascii_lowercase().starts_with("up"))
         {
-            action = Some("进入终端".into());
+            action = Some("进入终端");
         } else {
-            action = Some("启动".into());
+            action = Some("启动");
         }
     }
     if let Some(action) = action {
         let rows = selected(workspace, section);
         let ids: Vec<_> = rows.iter().filter_map(|r| r.first().cloned()).collect();
-        match action.as_str() {
+        match action {
             "刷新" => workspace.panes.entry(section).or_default().refresh = true,
             "复制容器ID" => ui.ctx().copy_text(ids.join("\n")),
             "复制端口" => ui.ctx().copy_text(
@@ -118,7 +120,7 @@ pub(crate) fn render(
                 }
             }
             _ if section == Section::Docker => {
-                let verb = match action.as_str() {
+                let verb = match action {
                     "启动" => "start",
                     "停止" => "stop",
                     "重启" => "restart",
@@ -157,7 +159,7 @@ pub(crate) fn render(
                 }
             }
             _ if section == Section::Services => {
-                let verb = match action.as_str() {
+                let verb = match action {
                     "启动" => "start",
                     "停止" => "stop",
                     "重启" => "restart",

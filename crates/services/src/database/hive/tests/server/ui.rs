@@ -88,13 +88,11 @@ impl State {
             "SELECT COUNT(*) FROM `default`.`items`" => {
                 return Ok(Step::text(sql, &["count"], &[&["2"]]));
             }
-            "SELECT `id`, `label` FROM `default`.`items` LIMIT 0,1000" => {
-                ensure!(!self.changed, "stale projection after DDL");
-                vec![&["1", "第一行"], &["2", "第二行"]]
-            }
-            "SELECT `id`, `label`, `amount` FROM `default`.`items` LIMIT 0,1000" => {
-                ensure!(self.changed, "new projection before DDL");
+            "SELECT * FROM `default`.`items` LIMIT 0,1000" if self.changed => {
                 vec![&["1", "第一行", "12.34"], &["2", "第二行", "56.78"]]
+            }
+            "SELECT * FROM `default`.`items` LIMIT 0,1000" => {
+                vec![&["1", "第一行"], &["2", "第二行"]]
             }
             "SELECT 'hive input' AS value" => {
                 return Ok(Step::text(sql, &["value"], &[&["hive input"]]));

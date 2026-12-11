@@ -1,5 +1,6 @@
 pub mod control;
 pub mod cursor;
+pub(crate) mod local_ports;
 #[derive(Default)]
 pub struct TerminalViewState {
     pub control: control::Control,
@@ -16,6 +17,7 @@ pub struct TerminalViewState {
     pub next_drag_scroll: f64,
     pub alternate: bool,
     pub ssh: Option<Box<super::ssh::Workspace>>,
+    pub(crate) local_ports: Option<Box<local_ports::State>>,
     pub initial_command: Option<String>,
 }
 

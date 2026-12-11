@@ -10,6 +10,31 @@ use super::*;
 use input::terminal_key;
 use tomato_services::terminal::Status;
 
+fn split_tools(ui: &Ui, terminal: &mut egui::Rect, ratio: &mut f32) -> egui::Rect {
+    let divider = terminal.left() + terminal.width() * *ratio;
+    let right = (divider + 3.).min(terminal.right());
+    let panel = egui::Rect::from_min_max(egui::pos2(right, terminal.top()), terminal.max);
+    let separator = egui::Rect::from_min_max(
+        egui::pos2(divider, terminal.top()),
+        egui::pos2(right, terminal.bottom()),
+    );
+    let response = ui.interact(
+        separator,
+        ui.make_persistent_id("ssh-split"),
+        egui::Sense::drag(),
+    );
+    ui.painter()
+        .rect_filled(separator, 0, Color32::from_gray(229));
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+        && terminal.width() > 0.
+    {
+        *ratio = ((pointer.x - terminal.left()) / terminal.width()).clamp(0.15, 0.85);
+    }
+    terminal.max.x = divider;
+    panel
+}
+
 pub(super) fn render(
     ui: &mut Ui,
     tab: &mut Tab,
@@ -39,47 +64,20 @@ pub(super) fn render(
     if let Some(workspace) = &mut view.ssh {
         tools::choose_transfer(session, workspace, &transfer);
         if !workspace.visible.is_empty() {
-            let divider = if standalone {
-                bounds.left()
+            let tool_rect = if standalone {
+                terminal.max.x = bounds.left();
+                bounds
             } else {
-                bounds.left() + bounds.width() * workspace.ratio
+                split_tools(ui, &mut terminal, &mut workspace.ratio)
             };
-            let tool_rect = egui::Rect::from_min_max(
-                egui::pos2(divider + if standalone { 0. } else { 3. }, bounds.top()),
-                egui::pos2(
-                    bounds.right(),
-                    if standalone {
-                        bounds.bottom()
-                    } else {
-                        terminal.bottom()
-                    },
-                ),
-            );
             intent = tools::render(ui, tool_rect, workspace, connection, icons);
-            terminal.max.x = divider;
-            if !standalone {
-                let separator = egui::Rect::from_min_max(
-                    egui::pos2(divider, terminal.top()),
-                    egui::pos2(divider + 3., terminal.bottom()),
-                );
-                let response = ui.interact(
-                    separator,
-                    ui.make_persistent_id("ssh-split"),
-                    egui::Sense::drag(),
-                );
-                ui.painter()
-                    .rect_filled(separator, 0, Color32::from_gray(229));
-                if response.dragged() {
-                    workspace.ratio = ((ui
-                        .input(|i| i.pointer.interact_pos())
-                        .map(|p| p.x)
-                        .unwrap_or(divider)
-                        - bounds.left())
-                        / bounds.width())
-                    .clamp(0.15, 0.85);
-                }
-            }
         }
+    }
+    if let Some(ports) = &mut view.local_ports
+        && ports.shown
+    {
+        let tool_rect = split_tools(ui, &mut terminal, &mut ports.ratio);
+        tools::local_ports::render(ui, tool_rect, ports, icons);
     }
     if !standalone && !parser.screen().alternate_screen() && parser.screen().history_len() > 0 {
         let track = egui::Rect::from_min_max(
@@ -267,10 +265,18 @@ pub(super) fn render(
             &status,
             transfer.upload(),
             tab.error.as_deref(),
-            view.ssh.is_some(),
+            if view.ssh.is_some() {
+                tools::TOOLBAR_WIDTH
+            } else if connection.kind() == "LOCAL_TERMINAL" {
+                tools::TOOL_BUTTON_WIDTH
+            } else {
+                0.
+            },
         );
         if let Some(workspace) = &mut view.ssh {
             tools::toolbar(ui, bar, workspace, icons, status == Status::Ready);
+        } else if connection.kind() == "LOCAL_TERMINAL" {
+            tools::local_ports::toolbar(ui, bar, &mut view.local_ports, icons);
         }
     }
     let menu = egui::Popup::context_menu(&response).show(|ui| {

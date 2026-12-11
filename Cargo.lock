@@ -10729,6 +10729,7 @@ dependencies = [
  "rsa 0.9.10",
  "russh",
  "russh-sftp",
+ "rustix 1.1.6",
  "rustls",
  "serde",
  "serde_json",

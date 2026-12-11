@@ -9,6 +9,7 @@ mod columns;
 mod dialogs;
 mod files;
 mod inspect;
+pub(super) mod local_ports;
 mod monitor;
 mod ports;
 mod storage;
@@ -21,7 +22,7 @@ const TOOLBAR_SECTIONS: [Section; 4] = [
     Section::Ports,
     Section::Docker,
 ];
-const TOOL_BUTTON_WIDTH: f32 = 28.;
+pub(super) const TOOL_BUTTON_WIDTH: f32 = 28.;
 pub(super) const TOOLBAR_WIDTH: f32 = TOOLBAR_SECTIONS.len() as f32 * TOOL_BUTTON_WIDTH;
 
 pub(super) fn toolbar(
@@ -32,49 +33,68 @@ pub(super) fn toolbar(
     enabled: bool,
 ) {
     for (i, section) in TOOLBAR_SECTIONS.into_iter().enumerate() {
-        let rect = egui::Rect::from_center_size(
-            egui::pos2(
-                bar.right() - TOOL_BUTTON_WIDTH / 2. - i as f32 * TOOL_BUTTON_WIDTH,
-                bar.center().y,
-            ),
-            egui::vec2(24., 20.),
-        );
-        let response = ui
-            .interact(
-                rect,
-                ui.make_persistent_id(("ssh-tool", section)),
-                egui::Sense::click(),
-            )
-            .on_hover_text(if section == Section::Docker {
-                "Docker"
-            } else {
-                section.label()
-            });
-        let active = workspace.visible.contains(&section);
-        if active || response.hovered() {
-            ui.painter().rect_filled(rect, 3, Color32::from_gray(224));
-        }
-        let icon = if section == Section::Docker {
-            "ssh:docker"
-        } else {
-            section.icon()
-        };
-        icons.paint(
+        if tool_button(
             ui,
-            icon,
-            egui::Rect::from_center_size(rect.center(), egui::vec2(16., 16.)),
-        );
-        if !active {
-            ui.painter().rect_filled(
-                rect,
-                0,
-                Color32::from_white_alpha(if enabled { 90 } else { 160 }),
-            );
-        }
-        if enabled && response.clicked() {
+            bar_center(bar, i),
+            section,
+            icons,
+            workspace.visible.contains(&section),
+            enabled,
+            (
+                if section == Section::Docker {
+                    "Docker"
+                } else {
+                    section.label()
+                },
+                egui::Sense::click(),
+            ),
+        ) {
             workspace.toggle(section);
         }
     }
+}
+
+fn bar_center(bar: egui::Rect, index: usize) -> egui::Pos2 {
+    egui::pos2(
+        bar.right() - TOOL_BUTTON_WIDTH / 2. - index as f32 * TOOL_BUTTON_WIDTH,
+        bar.center().y,
+    )
+}
+
+fn tool_button(
+    ui: &mut Ui,
+    center: egui::Pos2,
+    section: Section,
+    icons: &mut crate::icons::Icons,
+    active: bool,
+    enabled: bool,
+    (label, sense): (&str, egui::Sense),
+) -> bool {
+    let rect = egui::Rect::from_center_size(center, egui::vec2(24., 20.));
+    let response = ui
+        .interact(rect, ui.make_persistent_id(("ssh-tool", section)), sense)
+        .on_hover_text(label);
+    if active || response.hovered() {
+        ui.painter().rect_filled(rect, 3, Color32::from_gray(224));
+    }
+    let icon = if section == Section::Docker {
+        "ssh:docker"
+    } else {
+        section.icon()
+    };
+    icons.paint(
+        ui,
+        icon,
+        egui::Rect::from_center_size(center, egui::vec2(16., 16.)),
+    );
+    if !active {
+        ui.painter().rect_filled(
+            rect,
+            0,
+            Color32::from_white_alpha(if enabled { 90 } else { 160 }),
+        );
+    }
+    enabled && response.clicked()
 }
 pub(super) fn render(
     ui: &mut Ui,

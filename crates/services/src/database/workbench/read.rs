@@ -107,18 +107,25 @@ pub(super) async fn page(
             let native = conn
                 .backend_mut::<sqlx::MySqlConnection>()
                 .context("MySQL 原生会话类型不匹配")?;
-            collect(sqlx::raw_sql(sql).fetch(native), columns, mysql_cell).await
+            collect(sqlx::raw_sql(sql).fetch(native), columns, kind, mysql_cell).await
         }
         "POSTGRESQL" => {
             let native = conn
                 .backend_mut::<sqlx::PgConnection>()
                 .context("PostgreSQL 原生会话类型不匹配")?;
-            collect(sqlx::raw_sql(sql).fetch(native), columns, postgres_cell).await
+            collect(
+                sqlx::raw_sql(sql).fetch(native),
+                columns,
+                kind,
+                postgres_cell,
+            )
+            .await
         }
         _ => {
             collect(
                 query(sql, &[]).fetch(conn),
                 columns,
+                kind,
                 |row, index, column| {
                     if kind == "SQLITE" || column.binary {
                         native_cell(row, index)
@@ -132,7 +139,7 @@ pub(super) async fn page(
     }
 }
 
-async fn collect<R, S, F>(mut stream: S, columns: &[Column], cell: F) -> Result<Rows>
+async fn collect<R, S, F>(mut stream: S, columns: &[Column], kind: &str, cell: F) -> Result<Rows>
 where
     R: Row,
     S: Stream<Item = std::result::Result<R, sqlx::Error>> + Unpin,
@@ -149,6 +156,20 @@ where
             continue;
         }
         anyhow::ensure!(row.len() == columns.len(), "表结构已变化，请刷新后重新打开");
+        if result.rows.is_empty() {
+            // SELECT * follows the server's current column order even if the schema changed.
+            anyhow::ensure!(
+                row.columns().iter().zip(columns).all(|(actual, expected)| {
+                    let name = actual.name();
+                    name == expected.name
+                        || (kind == "HIVE"
+                            && name
+                                .strip_suffix(&expected.name)
+                                .is_some_and(|p| p.ends_with('.')))
+                }),
+                "表结构已变化，请刷新后重新打开"
+            );
+        }
         let values = columns
             .iter()
             .enumerate()

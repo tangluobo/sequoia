@@ -133,6 +133,18 @@ async fn mysql_bit_widths_binary_null_paging_writes_and_transfer_are_lossless() 
         let saved = update(&mut db, &c, &table, original, expected[1].clone()).await.context("saving BIT and binary fields")?;
         anyhow::ensure!(saved.rows == expected, "BIT/binary edit did not roundtrip: {:?}", saved.rows);
 
+        let hidden = TableId { schema: scopes[0].clone(), name: "invisible_column".into() };
+        let hidden_table = format!("`{}`.`invisible_column`", hidden.schema);
+        db.query(&c, &format!("CREATE TABLE {hidden_table}(id INT PRIMARY KEY, secret INT INVISIBLE, label VARCHAR(30)); INSERT INTO {hidden_table}(id, secret, label) VALUES(1, 42, 'visible')")).await?;
+        let loaded = page(&mut db, &c, &hidden, 0, 100).await?;
+        assert!(loaded.sql.starts_with("SELECT * FROM "));
+        assert_eq!(loaded.rows, vec![vec![t("1"), t("visible")]]);
+        assert_eq!(loaded.definition.columns[1].name, "label");
+        let saved = update(&mut db, &c, &hidden, loaded.rows[0].clone(), vec![t("1"), t("edited")]).await?;
+        assert_eq!(saved.rows, vec![vec![t("1"), t("edited")]]);
+        let result = db.query(&c, &format!("SELECT secret FROM {hidden_table}")).await?;
+        assert_eq!(result[0].value(0, 0), Some("42"));
+
         let plain = TableId { schema: scopes[0].clone(), name: "without_pk".into() };
         db.query(&c, &format!("CREATE TABLE `{}`.`without_pk` LIKE {qualified}; ALTER TABLE `{}`.`without_pk` DROP PRIMARY KEY; INSERT INTO `{}`.`without_pk` SELECT * FROM {qualified}", scopes[0], scopes[0], scopes[0])).await?;
         let original = expected[1].clone();
