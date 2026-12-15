@@ -61,8 +61,8 @@ pub enum Event {
         /// On many platforms, holding down a key produces many repeated "pressed" events for it, so called key-repeats.
         /// Sometimes you will want to ignore such events, and this lets you do that.
         ///
-        /// egui will automatically detect such repeat events and mark them as such here.
-        /// Therefore, if you are writing an egui integration, you do not need to set this (just set it to `false`).
+        /// Integrations can pass along repeat information from the platform.
+        /// egui also marks repeated presses of keys that are already down.
         repeat: bool,
 
         /// The state of the modifier keys at the time of the event.

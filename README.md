@@ -29,7 +29,7 @@ cargo run -p tomato-cli -- --help
 Linux 编译依赖：
 
 ```sh
-sudo apt-get install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev fonts-noto-cjk unixodbc-dev
+sudo apt-get install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev fonts-noto-cjk unixodbc-dev libclang-dev libpipewire-0.3-dev
 ```
 
 Windows 需要 Visual Studio C++ Build Tools，macOS 需要 Xcode Command Line Tools。中文优先加载系统字体：微软雅黑、PingFang、Noto CJK 或文泉驿。

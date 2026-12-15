@@ -166,12 +166,10 @@ impl egui::plugin::Plugin for Input {
                 .data(|data| data.get_temp::<(usize, usize)>(Id::new("ssh-tab-fixture-counts")))
                 .unwrap_or_default();
             let rows:Vec<_>=output.shapes.iter().filter_map(|shape| if let egui::Shape::Text(text)=&shape.shape{Some(serde_json::json!({"text":text.galley.job.text,"rows":text.galley.rows.len()}))}else{None}).collect();
-            let names = (self.mode == "fonts").then(|| {
-                crate::font_assets::terminal::names(ctx)
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-            });
+            let names = (self.mode == "fonts")
+                .then(|| crate::font_assets::terminal::names(ctx))
+                .flatten()
+                .map(|names| names.to_vec());
             let monitor = ctx
                 .data(|data| data.get_temp::<serde_json::Value>(Id::new("monitor-fixture-state")));
             let proof = serde_json::json!({"monitor":monitor,"mode":self.mode,"frame":self.frame,"texts":texts.iter().map(|(text,pos,size)|serde_json::json!({"text":text,"x":pos.x,"y":pos.y,"width":size.x,"height":size.y})).collect::<Vec<_>>(),"textRows":rows,"fontNames":names,"fontArrow":self.font_arrow.map(|point|[point.x,point.y]),"osInputUsed":false,"realLoopbackSsh":true,"sessionReady":ready,"sessions":counts.0,"readySessions":counts.1});

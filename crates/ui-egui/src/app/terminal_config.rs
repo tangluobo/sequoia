@@ -1,6 +1,7 @@
 //! Terminal tab actions and live application of legacy preferences.
 use super::*;
 mod fixture;
+pub(crate) mod options;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Copy,
@@ -87,6 +88,24 @@ pub(super) fn apply_runtime(tab: &mut Tab, global: &SettingsState) {
     }
     parser.set_scrollback_limit(scrollback_lines(connection, global));
     view.font_size = Some(global.ssh_terminal_font_size);
+    if connection.kind() == "SSH" {
+        view.ssh_appearance = Some(Box::new(
+            tomato_core::ssh_terminal::Appearance::session_override(connection)
+                .unwrap_or_else(|| global.ssh_appearance()),
+        ));
+        let mut options = tomato_core::ssh_terminal::Options::from_connection(connection);
+        if let Some(active) = &view.ssh_options {
+            // The remote PTY's erase byte belongs to this connection's handshake.
+            options.backspace = active.backspace;
+            options.terminal_type = active.terminal_type;
+        }
+        parser.enable_emulation();
+        if let Some((rows, cols)) = options.terminal_type.fixed_size() {
+            parser.set_size(rows, cols);
+        }
+        view.control.configure(options.terminal_type);
+        view.ssh_options = Some(Box::new(options));
+    }
     view.paused_output = parser.screen().scrollback() > 0;
     if view.selection.as_ref().is_some_and(|s| {
         s.anchor.0 < parser.screen().first_retained_row()

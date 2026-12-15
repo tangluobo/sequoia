@@ -53,14 +53,18 @@ pub(super) fn render(
                 },
             );
             super::export::observe(ui, entry, &response);
-            if !editing && pane.selected.contains(&index) {
-                ui.painter().rect(
-                    rect,
-                    6,
-                    Color32::from_rgb(231, 243, 255),
-                    egui::Stroke::new(1., Color32::from_rgb(51, 153, 255)),
-                    egui::StrokeKind::Inside,
-                );
+            if !editing {
+                if pane.selected.contains(&index) {
+                    ui.painter().rect(
+                        rect,
+                        6,
+                        Color32::from_rgb(231, 243, 255),
+                        egui::Stroke::new(1., Color32::from_rgb(51, 153, 255)),
+                        egui::StrokeKind::Inside,
+                    );
+                } else if response.hover_pos().is_some() {
+                    ui.painter().rect_filled(rect, 6, crate::theme::TREE_HOVER);
+                }
             }
             let response = if editing {
                 response

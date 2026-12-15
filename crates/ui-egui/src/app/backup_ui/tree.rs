@@ -40,17 +40,10 @@ pub(super) fn tree(ui: &mut Ui, draft: &mut Draft, icons: &mut Icons) {
                                 ui.memory_mut(|memory| memory.request_focus(tree_id));
                             }
                             if *selected == Some(key) {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    0.,
-                                    Color32::from_rgb(201, 235, 198),
-                                );
+                                ui.painter()
+                                    .rect_filled(rect, 0., crate::theme::TREE_SELECTED);
                             } else if ui.rect_contains_pointer(rect) {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    0.,
-                                    Color32::from_rgb(221, 242, 219),
-                                );
+                                ui.painter().rect_filled(rect, 0., crate::theme::TREE_HOVER);
                             }
                             let (indent, branch) = if index == 0 {
                                 (0., true)

@@ -15,11 +15,48 @@ fn fixture() -> anyhow::Result<(tempfile::TempDir, TomatoApp, egui::Context)> {
     );
     Ok((dir, app, ctx))
 }
+
 #[test]
-fn legacy_preferences_default_to_neutral_text_and_respect_an_explicit_choice() {
+fn global_settings_tabs_are_vertical_and_open_pages_to_the_right() -> anyhow::Result<()> {
+    let (dir, mut app, ctx) = fixture()?;
+    app.section = 4;
+    let saved = std::fs::read(dir.path().join("global.json"))?;
+    let output = render_frame_with_events(&ctx, &mut app, vec![]);
+    let tabs = ["系统设置", "SSH终端", "远程桌面"].map(|label| {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap()
+    });
+    assert!(tabs.windows(2).all(|pair| {
+        (pair[0].left() - pair[1].left()).abs() < 1. && pair[0].bottom() < pair[1].top()
+    }));
+
+    click_app(&ctx, &mut app, tabs[1].center());
+    assert!(app.settings_page == Page::Ssh);
+    let ssh = render_frame_with_events(&ctx, &mut app, vec![]);
+    assert!(ssh.shapes.iter().any(|shape| matches!(
+        &shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text == "字体名称" && text.pos.x > tabs[1].right()
+    )));
+    click_app(&ctx, &mut app, tabs[2].center());
+    assert!(app.settings_page == Page::Rdp);
+    assert_eq!(std::fs::read(dir.path().join("global.json"))?, saved);
+    Ok(())
+}
+
+#[test]
+fn legacy_preferences_default_to_lcd_on_windows_and_respect_an_explicit_choice() {
     let mut settings = SettingsState::default();
-    assert!(grayscale_text(&settings));
-    assert!(Form::from(&settings).grayscale_text);
+    assert_eq!(grayscale_text(&settings), !cfg!(windows));
+    assert_eq!(Form::from(&settings).grayscale_text, !cfg!(windows));
     Form::from(&settings).apply(&mut settings, Page::System);
     assert!(!settings.extra.contains_key(GRAYSCALE_TEXT));
     settings.extra.insert(GRAYSCALE_TEXT.into(), false.into());
@@ -27,6 +64,7 @@ fn legacy_preferences_default_to_neutral_text_and_respect_an_explicit_choice() {
     assert!(!Form::from(&settings).grayscale_text);
     settings.extra.insert(GRAYSCALE_TEXT.into(), true.into());
     assert!(grayscale_text(&settings));
+    assert!(Form::from(&settings).grayscale_text);
 }
 #[test]
 fn settings_edits_remain_a_draft_and_each_page_applies_only_its_own_fields() -> anyhow::Result<()> {

@@ -560,6 +560,39 @@ fn pointer_shift_on_icons_is_additive_while_the_detail_list_uses_a_range() {
 }
 
 #[test]
+fn s3_icon_hover_uses_the_list_color_and_clears_when_the_pointer_leaves() {
+    let mut browser = Browser::new("S3", "ICON");
+    let first = browser.point("readme.md");
+    let second = browser.point("picture.png");
+    let has_hover = |output: &egui::FullOutput, point| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect)
+                if rect.fill == crate::theme::TREE_HOVER
+                    && rect.rect.width() == 90.
+                    && rect.rect.contains(point))
+        })
+    };
+
+    let output = browser.frame(vec![Event::PointerMoved(first)]);
+    assert!(has_hover(&output, first));
+    assert!(browser.view.panes[&Section::Files].selected.is_empty());
+
+    let output = browser.frame(vec![Event::PointerMoved(second)]);
+    assert!(!has_hover(&output, first));
+    assert!(has_hover(&output, second));
+
+    browser.click(second, PointerButton::Primary, Modifiers::NONE);
+    assert!(!has_hover(&browser.frame(vec![]), second));
+    assert_eq!(browser.view.panes[&Section::Files].selected, [1].into());
+
+    assert!(has_hover(
+        &browser.frame(vec![Event::PointerMoved(first)]),
+        first
+    ));
+    assert!(!has_hover(&browser.frame(vec![Event::PointerGone]), first));
+}
+
+#[test]
 fn java_icon_padding_spacing_blue_selection_and_keyboard_share_the_real_grid() {
     let mut b = Browser::new("SFTP", "ICON");
     let template = b.view.panes[&Section::Files].entries[0].clone();

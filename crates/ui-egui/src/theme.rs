@@ -1,4 +1,4 @@
-//! Exact metrics and colors from tomato-view.fxml and connect-tree.css.
+//! JavaFX layout metrics and the Tomato color palette.
 use egui::{Color32, FontId, Stroke, TextStyle};
 pub const NAV_WIDTH: f32 = 62.0;
 pub const SIDEBAR_WIDTH: f32 = 240.0;
@@ -9,8 +9,8 @@ pub const NAV_BACKGROUND: Color32 = Color32::from_rgb(236, 236, 234);
 pub const DIVIDER: Color32 = Color32::from_rgb(229, 229, 229);
 pub const HEADER_DIVIDER: Color32 = Color32::from_rgb(217, 217, 215);
 pub const GREEN: Color32 = Color32::from_rgb(7, 193, 96);
-pub const TREE_SELECTED: Color32 = Color32::from_rgb(201, 235, 198);
-pub const TREE_HOVER: Color32 = Color32::from_rgb(221, 242, 219);
+pub const TREE_SELECTED: Color32 = Color32::from_rgb(205, 232, 255);
+pub const TREE_HOVER: Color32 = Color32::from_rgb(224, 241, 255);
 
 /// Java's logical UI font keeps Latin and CJK labels on the same baseline.
 /// This family reuses the already loaded font data; it adds no font allocation.

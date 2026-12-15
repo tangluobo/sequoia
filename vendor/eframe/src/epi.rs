@@ -382,6 +382,11 @@ pub struct NativeOptions {
     #[cfg(feature = "wgpu_no_default_features")]
     pub wgpu_preferred_backend: Option<egui_wgpu::wgpu::Backends>,
 
+    /// Override DX12 presentation in the preferred backend attempt. Keep the
+    /// original presentation system in `wgpu_options` available for fallback.
+    #[cfg(feature = "wgpu_no_default_features")]
+    pub wgpu_preferred_dx12_presentation: Option<egui_wgpu::wgpu::Dx12SwapchainKind>,
+
     /// Controls whether or not the native window position and size will be
     /// persisted (only if the "persistence" feature is enabled).
     pub persist_window: bool,
@@ -470,6 +475,9 @@ impl Default for NativeOptions {
 
             #[cfg(feature = "wgpu_no_default_features")]
             wgpu_preferred_backend: None,
+
+            #[cfg(feature = "wgpu_no_default_features")]
+            wgpu_preferred_dx12_presentation: None,
 
             persist_window: true,
 

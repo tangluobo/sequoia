@@ -271,7 +271,7 @@ pub fn connection(kind: &str) -> &'static str {
         "HIVE" => "images/connect/database-logos/hive.svg",
         "TOOL" => "images/connect/beautiful.png",
         "MONGODB" => "images/connect/database-logos/mongodb.svg",
-        "SSH" => "images/connect/connection-icons/ssh.svg.png",
+        "SSH" | "TN3270" => "images/connect/connection-icons/ssh.svg.png",
         "SFTP" => "images/connect/connection-icons/sftp.svg.png",
         "FTP" => "images/connect/connection-icons/ftp-client.svg.png",
         "RDP" => "images/connect/windows.png",
@@ -341,6 +341,7 @@ pub fn tool(kind: &str) -> String {
         "downloader" | "music_downloader" => "downloader",
         "color_transpose_game" => "color-transpose",
         "game_dungeons" => "game-dungeons",
+        "screen_recording" => "screen-recording",
         "input_share" => "input-share",
         _ => return "images/connect/beautiful.png".into(),
     };

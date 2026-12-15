@@ -473,3 +473,40 @@ async fn a_server_accepting_none_auth_does_not_prompt_for_a_password() -> Result
     ready(&terminal).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn automated_logon_replies_to_the_configured_ssh_authentication_challenge() -> Result<()> {
+    use tomato_core::ssh_terminal::logon::{KEY, Logon, Phase, Step};
+    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[91; 32]));
+    let fixture = Fixture::new(Some(key.public_key().clone())).await?;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("fixture-key");
+    std::fs::write(&path, key.to_openssh(Default::default())?.as_bytes())?;
+    let mut connection = fixture.connection();
+    connection.set("username", "fixture-otp");
+    connection.set("useKey", true);
+    connection.set("usePassword", false);
+    connection.set("privateKeyPaths", serde_json::json!([path]));
+    connection.set(
+        KEY,
+        serde_json::json!(Logon {
+            enabled: true,
+            phase: Phase::Authentication,
+            steps: vec![Step {
+                expect: "One-time password:".into(),
+                send: "123456".into(),
+                hidden: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    );
+    let terminal = RemoteTerminal::start(
+        &tokio::runtime::Handle::current(),
+        connection,
+        directory.path().join("known_hosts"),
+    )?;
+    ready(&terminal).await?;
+    assert!(!terminal.logon_pending());
+    Ok(())
+}

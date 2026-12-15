@@ -13,6 +13,9 @@ Treat the Java checkout as a read-only reference. Work in this repository.
 - Match the original JavaFX interface, including geometry, assets, labels and interaction.
   Do not replace unfinished screens with a redesigned interface or claim visual parity
   before comparing the corresponding screen and states.
+- Preserve the user-approved Windows display baseline in [docs/migration.md](docs/migration.md).
+  Obtain explicit user approval before changing the presentation path, fonts, antialiasing,
+  DPI scaling, physical-pixel alignment, or the appearance of existing screens.
 - Minimize runtime memory without changing appearance. Prefer event-driven repainting,
   visible-row rendering, bounded caches/history/results, and deterministic resource release.
   Measure release builds with the isolated memory probe and report working set separately

@@ -1,5 +1,6 @@
 pub mod control;
 pub mod cursor;
+pub(crate) mod key_actions;
 pub(crate) mod local_ports;
 #[derive(Default)]
 pub struct TerminalViewState {
@@ -19,6 +20,12 @@ pub struct TerminalViewState {
     pub ssh: Option<Box<super::ssh::Workspace>>,
     pub(crate) local_ports: Option<Box<local_ports::State>>,
     pub initial_command: Option<String>,
+    pub(crate) ssh_appearance: Option<Box<tomato_core::ssh_terminal::Appearance>>,
+    pub(crate) ssh_options: Option<Box<tomato_core::ssh_terminal::Options>>,
+    pub(crate) pending_paste: Option<String>,
+    pub(crate) mouse: crate::panels::terminal::mouse::State,
+    pub(crate) graphics: crate::panels::terminal::graphics::Display,
+    pub(crate) key_actions: key_actions::State,
 }
 
 #[cfg(test)]
@@ -71,6 +78,11 @@ impl TerminalViewState {
         self.next_drag_scroll = 0.0;
         self.alternate = false;
         self.initial_command = None;
+        self.pending_paste = None;
+        self.mouse = Default::default();
+        self.graphics = Default::default();
+        self.key_actions.cancel();
+        self.ssh_options = None;
         if let Some(workspace) = &mut self.ssh {
             workspace.reconnected();
         }
@@ -87,5 +99,10 @@ impl TerminalViewState {
     }
     pub fn has_selection(&self) -> bool {
         self.selection.is_some() || self.selection_snapshot.is_some()
+    }
+    pub(crate) fn appearance(&self) -> &tomato_core::ssh_terminal::Appearance {
+        self.ssh_appearance
+            .as_deref()
+            .unwrap_or(&tomato_core::ssh_terminal::DEFAULT_APPEARANCE)
     }
 }

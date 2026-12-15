@@ -338,27 +338,10 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     if status == Status::Ready {
         if focused {
             keyboard::modifiers(view, ui.input(|input| input.modifiers), &mut send);
-            let (x, y) = view.position.unwrap_or((0, 0));
-            let cursor = egui::Rect::from_min_size(
-                rect.min + egui::vec2(f32::from(x), f32::from(y)) * scale,
-                egui::vec2(1.0, 20.0),
-            );
-            ui.output_mut(|output| {
-                output.ime = Some(egui::output::IMEOutput {
-                    purpose: Default::default(),
-                    rect,
-                    cursor_rect: cursor,
-                    should_interrupt_composition: false,
-                })
-            });
-            if !view.composition.is_empty() {
-                ui.painter().text(
-                    cursor.min,
-                    egui::Align2::LEFT_TOP,
-                    &view.composition,
-                    egui::FontId::proportional(14.0),
-                    Color32::WHITE,
-                );
+            if is_vnc {
+                keyboard::paint_ime(ui, view, rect, scale, None);
+            } else {
+                keyboard::retain_focus(&response);
             }
         }
         let events = ui.input(|input| input.events.clone());
@@ -430,6 +413,10 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
         }
         if focused {
             keyboard::modifiers(view, ui.input(|input| input.modifiers), &mut send);
+            if !is_vnc {
+                let visible = rect.intersect(response.interact_rect);
+                keyboard::paint_ime(ui, view, rect, scale, Some(visible));
+            }
         }
         if view.focused && !focused {
             keyboard::release(view, &mut send);

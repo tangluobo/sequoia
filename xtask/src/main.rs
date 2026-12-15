@@ -146,6 +146,7 @@ fn main() -> Result<()> {
         "docs/configuration.md",
         "packaging/measure-memory.ps1",
         "docs/migration.md",
+        "docs/ssh-terminal-settings.md",
         "docs/architecture.md",
         "docs/remote-protocols.md",
         "docs/rdp-channels.md",

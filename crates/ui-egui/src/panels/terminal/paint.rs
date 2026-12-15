@@ -1,24 +1,26 @@
 use super::*;
-const BG: Color32 = Color32::from_rgb(30, 30, 30);
-const FG: Color32 = Color32::from_rgb(229, 229, 229);
+use tomato_core::ssh_terminal::{Appearance, CLASSIC, CursorShape};
 pub(super) fn screen(
     ui: &Ui,
     screen: &vt100::Screen,
     rect: egui::Rect,
     font: &egui::FontId,
     cell_size: egui::Vec2,
-    selection: Option<&crate::tabs::terminal::Selection>,
+    view: &crate::tabs::terminal::TerminalViewState,
     cursor_visible: bool,
 ) {
     let egui::Vec2 {
         x: width,
         y: height,
     } = cell_size;
+    let appearance = view.appearance();
+    let base = rgb(appearance.palette.background);
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.rect_filled(rect, 0, BG);
+    painter.rect_filled(rect, 0, base);
+    view.graphics.paint(&painter, screen, rect, cell_size);
     let baseline = centered_baseline(&painter, font, height);
     let (rows, cols) = screen.size();
-    let range = selection.map(|s| {
+    let range = view.selection.as_ref().map(|s| {
         if s.anchor <= s.end {
             (s.anchor, s.end)
         } else {
@@ -26,7 +28,9 @@ pub(super) fn screen(
         }
     });
     for row in 0..rows {
-        for col in 0..cols {
+        let rendition = screen.line_rendition(row);
+        let width = line_width(width, rendition);
+        for col in 0..rendition.columns(cols) {
             let Some(cell) = screen.cell(row, col) else {
                 continue;
             };
@@ -42,19 +46,30 @@ pub(super) fn screen(
             if !cell_rect.intersects(rect) {
                 continue;
             }
-            let (mut fg, mut bg) = (color(cell.fgcolor(), FG), background(cell.bgcolor()));
+            let (mut fg, mut bg) = (
+                foreground(cell.fgcolor(), appearance),
+                background(cell.bgcolor(), appearance),
+            );
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
             let absolute = (screen.visible_row_id() + u64::from(row), col);
             if range.is_some_and(|(start, end)| start <= absolute && absolute <= end) {
-                bg = Color32::from_rgb(65, 85, 115);
+                bg = rgb(appearance.palette.selection);
             }
-            if bg != BG {
+            if bg != base {
                 painter.rect_filled(cell_rect, 0, bg);
             }
             if cell.has_contents() {
-                text(&painter, pos, cell.contents(), font, fg, baseline);
+                rendition_text(
+                    &painter,
+                    cell_rect,
+                    cell.contents(),
+                    font,
+                    fg,
+                    baseline,
+                    rendition,
+                );
             }
             if cell.underline() {
                 painter.hline(
@@ -67,6 +82,11 @@ pub(super) fn screen(
     }
     if cursor_visible && !screen.hide_cursor() && screen.scrollback() == 0 {
         let (row, mut col) = screen.cursor_position();
+        let rendition = screen.line_rendition(row);
+        let width = line_width(width, rendition);
+        if rendition != vt100::LineRendition::Normal {
+            col = col.min(rendition.columns(cols) - 1);
+        }
         if col > 0
             && screen
                 .cell(row, col)
@@ -81,21 +101,102 @@ pub(super) fn screen(
             rect.min + egui::vec2(2. + f32::from(col) * width, 2. + f32::from(row) * height),
             egui::vec2(width * if cell.is_wide() { 2. } else { 1. }, height),
         );
-        let (mut fill, mut foreground) = (color(cell.fgcolor(), FG), background(cell.bgcolor()));
-        if fill == foreground {
-            fill = Color32::WHITE;
-            foreground = Color32::BLACK;
+        let fill = appearance
+            .cursor_color
+            .map(rgb)
+            .unwrap_or_else(|| foreground(cell.fgcolor(), appearance));
+        if appearance.cursor_shape != CursorShape::Block {
+            let stroke = if appearance.cursor_shape == CursorShape::Bar {
+                egui::Rect::from_min_size(cursor.min, egui::vec2(2., cursor.height()))
+            } else {
+                egui::Rect::from_min_max(
+                    egui::pos2(cursor.left(), cursor.bottom() - 2.),
+                    cursor.max,
+                )
+            };
+            painter.rect_filled(stroke, 0, fill);
+            return;
         }
+        let text_color = background(cell.bgcolor(), appearance);
+        let (fill, text_color) = if fill == text_color {
+            if appearance.cursor_color.is_none() {
+                (Color32::WHITE, Color32::BLACK)
+            } else if fill.intensity() > 0.5 {
+                (fill, Color32::BLACK)
+            } else {
+                (fill, Color32::WHITE)
+            }
+        } else {
+            (fill, text_color)
+        };
         painter.rect_filled(cursor, 0, fill);
         if cell.has_contents() {
-            text(
+            rendition_text(
                 &painter,
-                cursor.min,
+                cursor,
                 cell.contents(),
                 font,
-                foreground,
+                text_color,
                 baseline,
+                rendition,
             );
+        }
+    }
+}
+
+pub(super) fn line_width(width: f32, rendition: vt100::LineRendition) -> f32 {
+    if rendition == vt100::LineRendition::Normal {
+        width
+    } else {
+        width * 2.
+    }
+}
+
+fn rendition_text(
+    painter: &egui::Painter,
+    bounds: egui::Rect,
+    contents: String,
+    font: &egui::FontId,
+    color: Color32,
+    baseline: f32,
+    rendition: vt100::LineRendition,
+) {
+    use vt100::LineRendition::*;
+    match rendition {
+        Normal => text(painter, bounds.min, contents, font, color, baseline),
+        DoubleHeightTop | DoubleHeightBottom => {
+            let font = egui::FontId::new(font.size * 2., font.family.clone());
+            let origin = if rendition == DoubleHeightTop {
+                bounds.min
+            } else {
+                bounds.min - egui::vec2(0., bounds.height())
+            };
+            let row = egui::Rect::from_min_max(
+                egui::pos2(painter.clip_rect().left(), bounds.top()),
+                egui::pos2(painter.clip_rect().right(), bounds.bottom()),
+            );
+            let painter = painter.with_clip_rect(painter.clip_rect().intersect(row));
+            text(&painter, origin, contents, &font, color, baseline * 2.);
+        }
+        DoubleWidth => {
+            let mut galley = layout(painter, contents, font, color);
+            let wide = std::sync::Arc::make_mut(&mut galley);
+            let stretch = |rect: &mut egui::Rect| {
+                rect.min.x *= 2.;
+                rect.max.x *= 2.;
+            };
+            stretch(&mut wide.rect);
+            stretch(&mut wide.mesh_bounds);
+            for placed in &mut wide.rows {
+                placed.pos.x *= 2.;
+                let row = std::sync::Arc::make_mut(&mut placed.row);
+                row.size.x *= 2.;
+                stretch(&mut row.visuals.mesh_bounds);
+                for vertex in &mut row.visuals.mesh.vertices {
+                    vertex.pos.x *= 2.;
+                }
+            }
+            painter.galley(text_origin(bounds.min, &galley, baseline), galley, color);
         }
     }
 }
@@ -133,7 +234,7 @@ fn first_baseline(galley: &egui::Galley) -> Option<f32> {
 
 fn centered_baseline(painter: &egui::Painter, font: &egui::FontId, height: f32) -> f32 {
     // Center capitals and digits using their ink, then share the baseline across the grid.
-    let sample = layout(painter, "H0".into(), font, FG);
+    let sample = layout(painter, "H0".into(), font, rgb(CLASSIC.foreground));
     let bounds = if sample.mesh_bounds.is_positive() {
         sample.mesh_bounds
     } else {
@@ -151,51 +252,50 @@ pub(super) fn composition(
     cursor: egui::Rect,
     contents: &str,
     font: &egui::FontId,
+    appearance: &Appearance,
 ) {
-    let galley = layout(painter, contents.to_owned(), font, FG);
+    let fg = rgb(appearance.palette.foreground);
+    let galley = layout(painter, contents.to_owned(), font, fg);
     let bounds =
         egui::Rect::from_min_size(cursor.min, egui::vec2(galley.size().x, cursor.height()));
-    painter.rect_filled(bounds, 0, BG);
+    painter.rect_filled(bounds, 0, rgb(appearance.palette.background));
     let baseline = centered_baseline(painter, font, cursor.height());
-    painter.galley(text_origin(cursor.min, &galley, baseline), galley, FG);
+    painter.galley(text_origin(cursor.min, &galley, baseline), galley, fg);
     painter.hline(
         bounds.x_range(),
         bounds.bottom() - 1.,
-        egui::Stroke::new(1., FG),
+        egui::Stroke::new(1., fg),
     );
 }
-fn background(value: vt100::Color) -> Color32 {
-    if matches!(value, vt100::Color::Default | vt100::Color::Idx(0)) {
-        BG
-    } else {
-        color(value, BG)
-    }
+fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
 }
-fn color(color: vt100::Color, default: Color32) -> Color32 {
+fn foreground(value: vt100::Color, appearance: &Appearance) -> Color32 {
+    color(value, appearance.palette.foreground, appearance)
+}
+fn background(value: vt100::Color, appearance: &Appearance) -> Color32 {
+    let palette = &appearance.palette;
+    // Preserve the original terminal's dark background for ANSI black until its palette is customized.
+    let value = if matches!(value, vt100::Color::Idx(0))
+        && palette.background == CLASSIC.background
+        && palette.ansi[0] == CLASSIC.ansi[0]
+    {
+        vt100::Color::Default
+    } else {
+        value
+    };
+    color(value, palette.background, appearance)
+}
+fn color(color: vt100::Color, default: [u8; 3], appearance: &Appearance) -> Color32 {
+    if !appearance.ansi_colors {
+        return rgb(default);
+    }
     match color {
-        vt100::Color::Default => default,
+        vt100::Color::Default => rgb(default),
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         vt100::Color::Idx(index) => {
-            const BASE: [[u8; 3]; 16] = [
-                [0, 0, 0],
-                [205, 0, 0],
-                [0, 205, 0],
-                [205, 205, 0],
-                [0, 0, 238],
-                [205, 0, 205],
-                [0, 205, 205],
-                [229, 229, 229],
-                [127, 127, 127],
-                [255, 0, 0],
-                [0, 255, 0],
-                [255, 255, 0],
-                [92, 92, 255],
-                [255, 0, 255],
-                [0, 255, 255],
-                [255, 255, 255],
-            ];
             let [r, g, b] = if index < 16 {
-                BASE[usize::from(index)]
+                appearance.palette.ansi[usize::from(index)]
             } else if index >= 232 {
                 let gray = 8 + (index - 232) * 10;
                 [gray, gray, gray]
@@ -212,6 +312,36 @@ fn color(color: vt100::Color, default: Color32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const FG: Color32 = Color32::from_rgb(229, 229, 229);
+    const BG: Color32 = Color32::from_rgb(30, 30, 30);
+
+    #[test]
+    fn ssh_palette_colors_follow_session_configuration() {
+        let mut appearance = Appearance::default();
+        assert_eq!(background(vt100::Color::Idx(0), &appearance), BG);
+        appearance.palette.background = [250, 250, 250];
+        appearance.palette.ansi[0] = [10, 20, 30];
+        appearance.palette.ansi[1] = [40, 50, 60];
+        assert_eq!(
+            background(vt100::Color::Idx(0), &appearance),
+            rgb([10, 20, 30])
+        );
+        assert_eq!(
+            foreground(vt100::Color::Idx(1), &appearance),
+            rgb([40, 50, 60])
+        );
+        assert_eq!(
+            foreground(vt100::Color::Rgb(2, 3, 4), &appearance),
+            rgb([2, 3, 4])
+        );
+        appearance.ansi_colors = false;
+        assert_eq!(foreground(vt100::Color::Idx(1), &appearance), FG);
+        assert_eq!(
+            background(vt100::Color::Rgb(2, 3, 4), &appearance),
+            rgb([250, 250, 250])
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn mixed_cjk_pid_combining_marks_and_cursor_share_a_baseline_at_each_dpi() -> anyhow::Result<()>
@@ -255,7 +385,7 @@ mod tests {
                         ui.max_rect(),
                         &font,
                         egui::vec2(width, 18.),
-                        None,
+                        &Default::default(),
                         true,
                     );
                 });
@@ -303,7 +433,7 @@ mod tests {
                     ui.max_rect(),
                     &egui::FontId::monospace(13.),
                     egui::vec2(8., 18.),
-                    None,
+                    &Default::default(),
                     visible,
                 );
             },

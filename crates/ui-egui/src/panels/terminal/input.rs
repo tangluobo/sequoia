@@ -6,6 +6,179 @@ pub(super) fn paste(text: String, bracketed: bool) -> String {
         text
     }
 }
+
+pub(super) fn prepare_paste(
+    view: &mut crate::tabs::terminal::TerminalViewState,
+    text: String,
+    bracketed: bool,
+) -> anyhow::Result<Option<String>> {
+    if text.contains(['\r', '\n'])
+        && view
+            .ssh_options
+            .as_ref()
+            .is_some_and(|options| options.confirm_multiline_paste)
+    {
+        anyhow::ensure!(
+            text.len() <= 1024 * 1024,
+            "单次终端输入最多 1 MiB，请分批粘贴"
+        );
+        view.pending_paste = Some(text);
+        Ok(None)
+    } else {
+        Ok(Some(paste(text, bracketed)))
+    }
+}
+
+pub(super) fn paste_dialog(
+    ctx: &egui::Context,
+    tab: &str,
+    pending: &mut Option<String>,
+) -> Option<String> {
+    let text = pending.as_mut()?;
+    let dialog = egui::Modal::new(egui::Id::new(("ssh-paste-confirm", tab))).show(ctx, |ui| {
+        ui.heading("确认粘贴到 SSH 终端");
+        egui::ScrollArea::vertical()
+            .max_height(180.)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .code_editor()
+                        .char_limit(1024 * 1024)
+                        .desired_width(420.),
+                );
+            });
+        ui.horizontal(|ui| (ui.button("粘贴").clicked(), ui.button("取消").clicked()))
+            .inner
+    });
+    if dialog.inner.0 {
+        pending.take()
+    } else {
+        if dialog.inner.1 || dialog.should_close() {
+            pending.take();
+        }
+        None
+    }
+}
+
+pub(super) fn mapped_key(
+    options: Option<&tomato_core::ssh_terminal::Options>,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Option<Vec<u8>> {
+    let mapping = manual_mapping(options, key, modifiers)?;
+    if mapping.kind != tomato_core::ssh_terminal::keymap::Kind::Send {
+        return None;
+    }
+    tomato_core::ssh_terminal::decode_sequence(&mapping.sequence).ok()
+}
+
+pub(super) fn manual_mapping(
+    options: Option<&tomato_core::ssh_terminal::Options>,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Option<&tomato_core::ssh_terminal::KeyMapping> {
+    if modifiers.mac_cmd {
+        return None;
+    }
+    options?.key_mappings.iter().find(|mapping| {
+        mapping.key == key.name()
+            && mapping.ctrl == modifiers.ctrl
+            && mapping.alt == modifiers.alt
+            && mapping.shift == modifiers.shift
+    })
+}
+
+pub(super) fn imported_action(
+    options: Option<&tomato_core::ssh_terminal::Options>,
+    key: egui::Key,
+    physical: Option<egui::Key>,
+    modifiers: egui::Modifiers,
+) -> Option<&tomato_core::ssh_terminal::keymap::Action> {
+    if modifiers.mac_cmd {
+        return None;
+    }
+    let bindings = &options?.imported_keymap.as_ref()?.bindings;
+    let find = |key: egui::Key| {
+        bindings
+            .iter()
+            .find(|binding| {
+                binding.key == key.name()
+                    && binding.ctrl == modifiers.ctrl
+                    && binding.alt == modifiers.alt
+                    && binding.shift == modifiers.shift
+            })
+            .map(|binding| &binding.action)
+    };
+    find(key).or_else(|| physical.and_then(find))
+}
+
+pub(super) fn profile_key(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    application: bool,
+    profile: Option<tomato_core::ssh_terminal::TerminalType>,
+) -> Option<String> {
+    use egui::Key;
+    use tomato_core::ssh_terminal::TerminalType;
+    if let Some(profile) = profile.filter(|profile| profile.legacy()) {
+        let key_sequence = match key {
+            Key::ArrowUp => Some("\x0b"),
+            Key::ArrowDown if profile == TerminalType::Tvi925 => Some("\x16"),
+            Key::ArrowDown => Some("\n"),
+            Key::ArrowLeft => Some("\x08"),
+            Key::ArrowRight => Some("\x0c"),
+            Key::Home => Some("\x1e"),
+            Key::Insert => Some("\x1bQ"),
+            Key::Delete => Some("\x1bW"),
+            Key::PageUp => Some("\x1bJ"),
+            Key::PageDown => Some("\x1bK"),
+            Key::Tab if modifiers.shift => Some("\x1bI"),
+            _ => None,
+        };
+        if let Some(sequence) = key_sequence {
+            return Some(sequence.into());
+        }
+        if let Some(number) = key
+            .name()
+            .strip_prefix('F')
+            .and_then(|value| value.parse::<u8>().ok())
+            && (1..=16).contains(&number)
+        {
+            let first = if modifiers.shift { b'`' } else { b'@' };
+            return Some(format!("\x01{}\r", char::from(first + number - 1)));
+        }
+    }
+    if profile == Some(TerminalType::Linux) {
+        let suffix = match key {
+            Key::F1 => Some('A'),
+            Key::F2 => Some('B'),
+            Key::F3 => Some('C'),
+            Key::F4 => Some('D'),
+            Key::F5 => Some('E'),
+            _ => None,
+        };
+        if let Some(suffix) = suffix {
+            return Some(format!("\x1b[[{suffix}"));
+        }
+    }
+    if profile == Some(TerminalType::ScoAnsi)
+        && !modifiers.alt
+        && let Some(number) = key
+            .name()
+            .strip_prefix('F')
+            .and_then(|value| value.parse::<u8>().ok())
+        && (1..=12).contains(&number)
+    {
+        let first = match (modifiers.ctrl, modifiers.shift) {
+            (false, false) => b'M',
+            (false, true) => b'Y',
+            (true, false) => b'k',
+            (true, true) => b'w',
+        };
+        return Some(format!("\x1b[{}", char::from(first + number - 1)));
+    }
+    terminal_key(key, modifiers, application)
+}
 pub(super) fn has_control_key(events: &[egui::Event], key: egui::Key) -> bool {
     events.iter().any(|event| matches!(event, egui::Event::Key {
         key: pressed_key, pressed: true, modifiers, ..
@@ -160,6 +333,46 @@ pub(super) fn terminal_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_key_mapping_respects_modifiers_and_multiline_paste_stays_pending() {
+        use tomato_core::ssh_terminal::{KeyMapping, Options};
+        let mut view = crate::tabs::terminal::TerminalViewState {
+            ssh_options: Some(Box::new(Options {
+                confirm_multiline_paste: true,
+                key_mappings: vec![KeyMapping {
+                    key: egui::Key::F5.name().into(),
+                    ctrl: true,
+                    alt: false,
+                    shift: false,
+                    sequence: r"\e[99~".into(),
+                    kind: tomato_core::ssh_terminal::keymap::Kind::Send,
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let options = view.ssh_options.as_deref();
+        assert_eq!(
+            mapped_key(options, egui::Key::F5, egui::Modifiers::CTRL),
+            Some(b"\x1b[99~".to_vec())
+        );
+        assert_eq!(
+            mapped_key(options, egui::Key::F5, egui::Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            prepare_paste(&mut view, "abc\ndef".into(), true).unwrap(),
+            None
+        );
+        assert_eq!(view.pending_paste.as_deref(), Some("abc\ndef"));
+        assert_eq!(
+            prepare_paste(&mut view, "abc".into(), true)
+                .unwrap()
+                .as_deref(),
+            Some("\x1b[200~abc\x1b[201~")
+        );
+    }
     #[test]
     fn modal_password_keeps_input_while_the_background_terminal_is_ready() {
         let context = egui::Context::default();

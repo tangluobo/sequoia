@@ -16,10 +16,27 @@ fn actual_client_extent_wins_over_stale_resize_event() {
         .with_any_thread(true)
         .build()
         .expect("create a native test event loop");
-    event_loop.run_app(&mut Fixture).expect("run extent test");
+    event_loop
+        .run_app(&mut Fixture::StaleExtent)
+        .expect("run extent test");
 }
 
-struct Fixture;
+#[test]
+#[ignore = "requires an active Windows desktop and a DirectX 12 adapter"]
+fn rejected_directcomposition_surface_can_retry_with_hwnd() {
+    let event_loop = EventLoop::builder()
+        .with_any_thread(true)
+        .build()
+        .expect("create a native test event loop");
+    event_loop
+        .run_app(&mut Fixture::RejectedComposition)
+        .expect("run presentation fallback test");
+}
+
+enum Fixture {
+    StaleExtent,
+    RejectedComposition,
+}
 
 impl ApplicationHandler for Fixture {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -37,9 +54,51 @@ impl ApplicationHandler for Fixture {
             .build()
             .expect("create test runtime");
         let viewport = egui::ViewportId::ROOT;
+        let mut config = egui_wgpu::WgpuConfiguration::default();
+        if matches!(self, Self::RejectedComposition) {
+            let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else {
+                unreachable!();
+            };
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+            setup
+                .instance_descriptor
+                .backend_options
+                .dx12
+                .presentation_system = wgpu::Dx12SwapchainKind::DxgiFromHwnd;
+            let mut rejected_setup = setup.clone();
+            rejected_setup
+                .instance_descriptor
+                .backend_options
+                .dx12
+                .presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+            let rejected_config = egui_wgpu::WgpuConfiguration {
+                wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(rejected_setup),
+                surface: egui_wgpu::SurfaceConfig {
+                    present_mode: wgpu::PresentMode::FifoRelaxed,
+                    ..config.surface
+                },
+                ..config.clone()
+            };
+            let mut rejected = runtime.block_on(egui_wgpu::winit::Painter::new(
+                egui::Context::default(),
+                rejected_config,
+                false,
+                egui_wgpu::RendererOptions::default(),
+            ));
+            let result = runtime.block_on(rejected.set_window(viewport, Some(window.clone())));
+            assert!(
+                matches!(
+                    result,
+                    Err(egui_wgpu::WgpuError::ConfigureStartupSurfaceError(_))
+                ),
+                "expected a configure error for unsupported DX12 presentation: {result:?}"
+            );
+            drop(rejected);
+            config.surface.present_mode = wgpu::PresentMode::Fifo;
+        }
         let mut painter = runtime.block_on(egui_wgpu::winit::Painter::new(
             egui::Context::default(),
-            egui_wgpu::WgpuConfiguration::default(),
+            config,
             false,
             egui_wgpu::RendererOptions::default(),
         ));
@@ -47,12 +106,14 @@ impl ApplicationHandler for Fixture {
             .block_on(painter.set_window(viewport, Some(window.clone())))
             .expect("initialize the native surface");
         let size = window.inner_size();
-        // Model a resize notification one physical pixel behind the window.
-        painter.on_window_resized(
-            viewport,
-            NonZeroU32::new(size.width + 1).unwrap(),
-            NonZeroU32::new(size.height + 1).unwrap(),
-        );
+        if matches!(self, Self::StaleExtent) {
+            // Model a resize notification one physical pixel behind the window.
+            painter.on_window_resized(
+                viewport,
+                NonZeroU32::new(size.width + 1).unwrap(),
+                NonZeroU32::new(size.height + 1).unwrap(),
+            );
+        }
         painter.paint_and_update_textures(
             viewport,
             window.scale_factor() as f32,

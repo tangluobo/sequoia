@@ -1,5 +1,6 @@
 //! Java settings sub-tabs, including the SSH terminal page selected from a tab.
 use super::*;
+use egui::Sense;
 
 const GRAYSCALE_TEXT: &str = "uiGrayscaleText";
 pub(super) fn grayscale_text(settings: &SettingsState) -> bool {
@@ -7,7 +8,8 @@ pub(super) fn grayscale_text(settings: &SettingsState) -> bool {
         .extra
         .get(GRAYSCALE_TEXT)
         .and_then(|value| value.as_bool())
-        .unwrap_or(true)
+        // The original Windows launcher uses LCD text, including the connection tree.
+        .unwrap_or(!cfg!(windows))
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Page {
@@ -24,7 +26,9 @@ pub(super) struct Form {
     grayscale_text: bool,
     scrollback_lines: usize,
     ssh_terminal_font_name: String,
+    ssh_font_filter: String,
     ssh_terminal_font_size: f32,
+    ssh_appearance: tomato_core::ssh_terminal::Appearance,
     ssh_service_management_enabled: bool,
     ssh_default_file_view_mode: String,
     rdp_open_mode: String,
@@ -36,7 +40,9 @@ impl From<&SettingsState> for Form {
             grayscale_text: grayscale_text(settings),
             scrollback_lines: settings.scrollback_lines,
             ssh_terminal_font_name: settings.ssh_terminal_font_name.clone(),
+            ssh_font_filter: String::new(),
             ssh_terminal_font_size: settings.ssh_terminal_font_size,
+            ssh_appearance: settings.ssh_appearance(),
             ssh_service_management_enabled: settings.ssh_service_management_enabled,
             ssh_default_file_view_mode: settings.ssh_default_file_view_mode.clone(),
             rdp_open_mode: super::rdp_windows::global_mode(settings).into(),
@@ -65,6 +71,9 @@ impl Form {
                     self.ssh_terminal_font_name.clone()
                 };
                 next.ssh_terminal_font_size = self.ssh_terminal_font_size;
+                if self.ssh_appearance != next.ssh_appearance() {
+                    next.set_ssh_appearance(&self.ssh_appearance);
+                }
                 next.ssh_service_management_enabled = self.ssh_service_management_enabled;
                 next.ssh_default_file_view_mode = self.ssh_default_file_view_mode.clone();
             }
@@ -73,17 +82,7 @@ impl Form {
 }
 impl TomatoApp {
     pub(super) fn settings_view(&mut self, ui: &mut Ui) {
-        crate::native_tabs::show(
-            ui,
-            "settings-pages",
-            &mut self.settings_page,
-            crate::native_tabs::Style::Compact,
-            [
-                (Page::System, "系统设置"),
-                (Page::Ssh, "SSH终端"),
-                (Page::Rdp, "远程桌面"),
-            ],
-        );
+        page_tabs(ui, &mut self.settings_page);
         let mut form = self
             .settings_form
             .take()
@@ -139,24 +138,8 @@ impl TomatoApp {
         ui.horizontal_top(|ui|{
             egui::Grid::new("ssh-settings").spacing([10.,12.]).show(ui,|ui|{
                 ui.label("字体名称");
-                ui.horizontal(|ui|{
-                    ui.spacing_mut().item_spacing.x=0.;
-                    let editor=ui.add(TextEdit::singleline(&mut form.ssh_terminal_font_name).desired_width(190.));
-                    let arrow=ui.scope(|ui|{
-                        ui.spacing_mut().button_padding.y=0.;ui.spacing_mut().interact_size.y=editor.rect.height();
-                        ui.add_sized([24.,editor.rect.height()],egui::Button::new("▾"))
-                    }).inner;
-                    let anchor=editor.rect.union(arrow.rect);
-                    egui::Popup::menu(&arrow).anchor(anchor).width(anchor.width()).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).show(|ui|{
-                        ui.set_min_width(ui.available_width());
-                        ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
-                        ui.spacing_mut().item_spacing.y=0.;
-                        ui.spacing_mut().interact_size.y=22.;
-                        egui::ScrollArea::vertical().max_height(ui.spacing().combo_height).show(ui,|ui|{
-                            for name in crate::font_assets::terminal::names(ui.ctx()).iter(){ui.selectable_value(&mut form.ssh_terminal_font_name,name.clone(),name);}
-                        });
-                    });
-                });ui.end_row();
+                terminal_font_picker(ui, &mut form.ssh_terminal_font_name, &mut form.ssh_font_filter);
+                ui.end_row();
                 ui.label("字体大小");ui.add(egui::DragValue::new(&mut form.ssh_terminal_font_size).range(6.0..=48.));ui.end_row();
                 ui.label("回滚行数");ui.add(egui::DragValue::new(&mut form.scrollback_lines).range(0..=i32::MAX as usize));ui.end_row();
                 ui.label("");ui.checkbox(&mut form.ssh_service_management_enabled,"开启服务管理");ui.end_row();
@@ -168,6 +151,10 @@ impl TomatoApp {
                 ui.label(RichText::new("abcdefghijklmnopqrstuvwxyz 0123456789\nABCDEFGHIJKLMNOPQRSTUVWXYZ ~!@#$%^&*()")
                     .font(crate::font_assets::terminal::preview(ui.ctx(),&form.ssh_terminal_font_name,form.ssh_terminal_font_size)));
             });
+        });
+        ui.add_space(8.);
+        egui::CollapsingHeader::new("终端配色与光标").show(ui, |ui| {
+            terminal_config::options::appearance(ui, &mut form.ssh_appearance);
         });
         ui.add_space(15.);
         ui.add(crate::theme::green_button("应用并保存")).clicked()
@@ -216,6 +203,146 @@ impl TomatoApp {
         }
     }
 }
+
+fn page_tabs(ui: &mut Ui, selected: &mut Page) {
+    egui::Panel::left("settings-pages")
+        .exact_size(108.)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE.fill(crate::theme::NAV_BACKGROUND))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            let font = crate::theme::java_font(12.);
+            let font = if ui
+                .ctx()
+                .fonts(|fonts| fonts.definitions().families.contains_key(&font.family))
+            {
+                font
+            } else {
+                egui::FontId::proportional(12.)
+            };
+            let width = ui.available_width();
+            let height = crate::native_tabs::Style::Compact.height();
+            for (page, label) in [
+                (Page::System, "系统设置"),
+                (Page::Ssh, "SSH终端"),
+                (Page::Rdp, "远程桌面"),
+            ] {
+                let (row, response) =
+                    ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+                if response.clicked() {
+                    response.request_focus();
+                    *selected = page;
+                }
+                let active = *selected == page;
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        ui.is_enabled(),
+                        active,
+                        label,
+                    )
+                });
+                let fill = if active {
+                    Color32::from_rgb(252, 255, 255)
+                } else if response.hovered() {
+                    Color32::from_gray(216)
+                } else {
+                    Color32::from_gray(224)
+                };
+                ui.painter().rect_filled(row, 0, fill);
+                ui.painter().hline(
+                    row.x_range(),
+                    row.bottom() - 0.5,
+                    egui::Stroke::new(1., Color32::from_gray(192)),
+                );
+                if active {
+                    ui.painter().vline(
+                        row.right() - 0.5,
+                        row.y_range(),
+                        egui::Stroke::new(1., Color32::BLACK),
+                    );
+                }
+                ui.painter().text(
+                    row.left_center() + egui::vec2(12., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    font.clone(),
+                    if active {
+                        Color32::BLACK
+                    } else {
+                        Color32::from_gray(85)
+                    },
+                );
+            }
+        });
+}
+
+fn terminal_font_picker(ui: &mut Ui, selected: &mut String, filter: &mut String) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        let editor = ui.add(TextEdit::singleline(selected).desired_width(190.));
+        let arrow = ui
+            .scope(|ui| {
+                ui.spacing_mut().button_padding.y = 0.;
+                ui.spacing_mut().interact_size.y = editor.rect.height();
+                ui.add_sized([24., editor.rect.height()], egui::Button::new("▾"))
+            })
+            .inner;
+        if arrow.clicked() {
+            filter.clear();
+        }
+        let anchor = editor.rect.union(arrow.rect);
+        egui::Popup::menu(&arrow)
+            .anchor(anchor)
+            .width(anchor.width())
+            .align(egui::RectAlign::BOTTOM_START)
+            .align_alternatives(&[])
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(ui.available_width());
+                let search = ui.add(
+                    TextEdit::singleline(filter)
+                        .hint_text("搜索字体")
+                        .desired_width(ui.available_width()),
+                );
+                let Some(names) = crate::font_assets::terminal::names(ui.ctx()) else {
+                    ui.label("正在读取系统字体…");
+                    return;
+                };
+                let needle = filter.trim().to_lowercase();
+                let matches: Vec<_> = names
+                    .iter()
+                    .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
+                    .collect();
+                if matches.is_empty() {
+                    ui.label("没有匹配的字体");
+                    return;
+                }
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                ui.spacing_mut().item_spacing.y = 0.;
+                let row_height = 22.;
+                ui.spacing_mut().interact_size.y = row_height;
+                let mut list = egui::ScrollArea::vertical().max_height(ui.spacing().combo_height);
+                if search.changed() {
+                    list = list.vertical_scroll_offset(0.);
+                }
+                list.show_rows(ui, row_height, matches.len(), |ui, rows| {
+                    for name in &matches[rows] {
+                        if ui
+                            .selectable_label(selected.as_str() == name.as_str(), name.as_str())
+                            .on_hover_text(name.as_str())
+                            .clicked()
+                        {
+                            selected.clone_from(name);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+    });
+}
+
 fn mode_combo(ui: &mut Ui, id: &str, value: &mut String, choices: &[(&str, &str)]) {
     let label = choices
         .iter()

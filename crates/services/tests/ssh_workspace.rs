@@ -48,6 +48,8 @@ impl Drop for Java {
 #[derive(Clone)]
 enum Mode {
     Shell,
+    TerminalOptions,
+    Logon(Arc<std::sync::Mutex<usize>>),
     Monitor(Arc<std::sync::atomic::AtomicU64>),
     Docker(Arc<std::sync::Mutex<docker::Peer>>),
     Storage(Arc<std::sync::Mutex<storage_panel::Peer>>),
@@ -230,7 +232,7 @@ impl server::Handler for Handler {
     async fn pty_request(
         &mut self,
         id: ChannelId,
-        _: &str,
+        terminal_type: &str,
         _: u32,
         _: u32,
         _: u32,
@@ -238,8 +240,14 @@ impl server::Handler for Handler {
         modes: &[(russh::Pty, u32)],
         session: &mut server::Session,
     ) -> Result<()> {
+        let erase = if matches!(self.mode, Mode::TerminalOptions) {
+            ensure!(terminal_type == "vt220", "The configured TERM was not sent");
+            127
+        } else {
+            8
+        };
         ensure!(
-            modes.contains(&(russh::Pty::VERASE, 8)),
+            modes.contains(&(russh::Pty::VERASE, erase)),
             "SSH erase character differs from the terminal key mapping"
         );
         session.channel_success(id)?;
@@ -260,14 +268,27 @@ impl server::Handler for Handler {
         }
         self.shell = Some(id);
         session.channel_success(id)?;
+        if matches!(self.mode, Mode::Logon(_)) {
+            session.data(id, b"owned fixture\r\n\x1b[32mLo".to_vec())?;
+            session.data(id, b"gin:\x1b[0m ".to_vec())?;
+            return Ok(());
+        }
         if let Mode::Readline(executable) = &self.mode {
             self.readline = Some(Readline::start(executable, &self.root, id, session)?);
             return Ok(());
         }
         if matches!(
             self.mode,
-            Mode::Shell | Mode::Monitor(_) | Mode::Docker(_) | Mode::Storage(_)
+            Mode::Shell
+                | Mode::TerminalOptions
+                | Mode::Monitor(_)
+                | Mode::Docker(_)
+                | Mode::Storage(_)
         ) {
+            if std::env::var_os("TOMATO_TEST_TERMINAL_SIZE_AND_SIXEL").is_some() {
+                session.data(id, b"NORMAL 01\r\n\x1b#6DOUBLE WIDTH\r\n\x1b#3DOUBLE HEIGHT\r\n\x1b#4DOUBLE HEIGHT\r\n\x1b#5NORMAL 02\r\n\x1bP9;1q\"1;1;36;24#1;2;93;40;16!36~-!36~-!36~-!36~\x1b\\\r\nfixture$ ".to_vec())?;
+                return Ok(());
+            }
             if std::env::var_os("TOMATO_TEST_TERMINAL_LAYOUT").is_some() {
                 session.data(
                     id,
@@ -355,6 +376,25 @@ impl server::Handler for Handler {
             return Ok(());
         }
         if self.shell != Some(id) {
+            return Ok(());
+        }
+        if let Mode::Logon(steps) = &self.mode {
+            let mut steps = steps.lock().unwrap();
+            match *steps {
+                0 => {
+                    ensure!(data == b"device-user\r", "Unexpected automated user reply");
+                    session.data(id, b"Sec\x1b[1mret:\x1b[0m ".to_vec())?;
+                }
+                1 => {
+                    ensure!(
+                        data == b"fixture-secret\r",
+                        "Unexpected automated hidden reply"
+                    );
+                    session.data(id, b"ready> ".to_vec())?;
+                }
+                _ => anyhow::bail!("Automated logon replied more than twice"),
+            }
+            *steps += 1;
             return Ok(());
         }
         if let Mode::Docker(peer) = &self.mode {
@@ -497,10 +537,38 @@ impl Fixture {
         Ok(Self { root, port, task })
     }
     async fn terminal(&self, kind: &str) -> Result<RemoteTerminal> {
+        self.terminal_with_options(kind, None).await
+    }
+    async fn terminal_with_options(
+        &self,
+        kind: &str,
+        options: Option<tomato_core::ssh_terminal::Options>,
+    ) -> Result<RemoteTerminal> {
+        self.terminal_with_config(kind, options, None).await
+    }
+
+    async fn terminal_with_config(
+        &self,
+        kind: &str,
+        options: Option<tomato_core::ssh_terminal::Options>,
+        logon: Option<tomato_core::ssh_terminal::logon::Logon>,
+    ) -> Result<RemoteTerminal> {
         let mut connection = Connection::new(kind);
         connection.set("port", self.port);
         connection.set("username", "fixture");
         connection.set("password", "fixture-only");
+        if let Some(options) = options {
+            connection.set(
+                tomato_core::ssh_terminal::OPTIONS_KEY,
+                serde_json::json!(options),
+            );
+        }
+        if let Some(logon) = logon {
+            connection.set(
+                tomato_core::ssh_terminal::logon::KEY,
+                serde_json::json!(logon),
+            );
+        }
         let terminal = RemoteTerminal::start(
             &tokio::runtime::Handle::current(),
             connection,
@@ -518,6 +586,69 @@ impl Fixture {
         .await??;
         Ok(terminal)
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_automated_logon_waits_for_fragmented_colored_prompts_in_order() -> Result<()> {
+    use tomato_core::ssh_terminal::logon::{Logon, Step};
+    let steps = Arc::new(std::sync::Mutex::new(0));
+    let fixture = Fixture::start(Mode::Logon(steps.clone())).await?;
+    let mut terminal = fixture
+        .terminal_with_config(
+            "SSH",
+            None,
+            Some(Logon {
+                enabled: true,
+                timeout_seconds: 2,
+                steps: vec![
+                    Step {
+                        expect: "Login:".into(),
+                        send: "device-user".into(),
+                        ..Default::default()
+                    },
+                    Step {
+                        expect: "Secret:".into(),
+                        send: "fixture-secret".into(),
+                        hidden: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .await?;
+    let output = wait_output(&mut terminal, "ready> ", false).await?;
+    assert_eq!(*steps.lock().unwrap(), 2);
+    assert!(!terminal.logon_pending());
+    assert!(!output.contains("fixture-secret"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_session_applies_term_and_forwards_idle_sequence_to_the_owned_shell() -> Result<()> {
+    use tomato_core::ssh_terminal::{AntiIdle, Backspace, Options, TerminalType};
+    let fixture = Fixture::start(Mode::TerminalOptions).await?;
+    let mut terminal = fixture
+        .terminal_with_options(
+            "SSH",
+            Some(Options {
+                terminal_type: TerminalType::Vt220,
+                backspace: Backspace::Delete,
+                anti_idle: AntiIdle::Text {
+                    seconds: 1,
+                    idle_only: true,
+                    sequence: r"fixture-idle\r".into(),
+                },
+                ..Default::default()
+            }),
+        )
+        .await?;
+    let output = wait_output(&mut terminal, "fixture-idle\r", false).await?;
+    ensure!(
+        output.starts_with("fixture$ "),
+        "Text arrived before the shell prompt"
+    );
+    Ok(())
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires TOMATO_TEST_BASH pointing to an installed Bash; isolated PTY and loopback SSH"]
@@ -1377,6 +1508,16 @@ async fn capture_native_and_original_ssh_tools() -> Result<()> {
             && image.pixels().filter(|p| p.0 == [30, 30, 30]).count() > 10_000,
         "SSH terminal did not render"
     );
+    if std::env::var_os("TOMATO_TEST_TERMINAL_SIZE_AND_SIXEL").is_some() {
+        ensure!(
+            image
+                .pixels()
+                .filter(|pixel| pixel.0 == [237, 102, 40])
+                .count()
+                >= 200,
+            "The SSH terminal did not render the native Sixel color"
+        );
+    }
     if check_blink {
         use image::GenericImageView as _;
         ensure!(

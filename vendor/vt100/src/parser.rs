@@ -32,6 +32,21 @@ impl Parser {
         self.screen.set_size(rows, cols);
     }
 
+    /// Enable the DEC and ANSI extensions used by SSH terminal profiles.
+    pub fn enable_emulation(&mut self) {
+        self.screen.enable_emulation();
+    }
+
+    /// Set the height of a terminal row in physical pixels for inline rasters.
+    pub fn set_cell_pixel_height(&mut self, height: u16) {
+        self.screen.cell_pixel_height = height.max(1);
+    }
+
+    /// Drain newly decoded graphics from the active terminal buffer.
+    pub fn take_sixel_images(&mut self) -> Vec<crate::SixelImage> {
+        std::mem::take(&mut self.screen.sixel_images)
+    }
+
     /// Scrolls to the given position in the scrollback.
     ///
     /// This position indicates the offset from the top of the screen, and

@@ -1,5 +1,5 @@
 use crate::tabs::desktop::DesktopView;
-use egui::{Event, Key, Modifiers};
+use egui::{Event, EventFilter, Key, Modifiers, Rect, Response, Ui, vec2};
 use tomato_services::remote_desktop::Input;
 
 pub(super) fn release(view: &mut DesktopView, send: &mut impl FnMut(Input)) {
@@ -7,6 +7,63 @@ pub(super) fn release(view: &mut DesktopView, send: &mut impl FnMut(Input)) {
 }
 pub(super) fn modifiers(view: &mut DesktopView, next: Modifiers, send: &mut impl FnMut(Input)) {
     view.update_modifiers(next, send);
+}
+pub(super) fn retain_focus(response: &Response) {
+    let held_last_frame = response.ctx.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            response.id,
+            EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            },
+        );
+        memory.had_focus_last_frame(response.id)
+    });
+    // Install the filter as soon as egui accepts it on the next pass.
+    if !held_last_frame {
+        response.ctx.request_repaint();
+    }
+}
+pub(super) fn paint_ime(
+    ui: &Ui,
+    view: &DesktopView,
+    rect: Rect,
+    scale: f32,
+    visible: Option<Rect>,
+) {
+    let (x, y) = view.position.unwrap_or((0, 0));
+    let mut anchor = rect.min + vec2(f32::from(x), f32::from(y)) * scale;
+    let mut size = vec2(1.0, 20.0);
+    if let Some(visible) = visible {
+        if !visible.is_positive() {
+            return;
+        }
+        size = size.min(visible.size());
+        anchor = anchor.clamp(visible.min, (visible.max - size).max(visible.min));
+    }
+    let cursor = Rect::from_min_size(anchor, size);
+    ui.output_mut(|output| {
+        output.ime = Some(egui::output::IMEOutput {
+            purpose: Default::default(),
+            // Windows keeps the candidate window outside this rectangle.
+            rect: visible.map_or(rect, |_| cursor),
+            cursor_rect: cursor,
+            should_interrupt_composition: false,
+        });
+    });
+    if !view.composition.is_empty() {
+        ui.painter()
+            .with_clip_rect(visible.unwrap_or_else(|| ui.clip_rect()))
+            .text(
+                anchor,
+                egui::Align2::LEFT_TOP,
+                &view.composition,
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+            );
+    }
 }
 pub(super) fn handle(event: Event, view: &mut DesktopView, send: &mut impl FnMut(Input)) {
     match event {
@@ -189,6 +246,98 @@ pub(super) fn scan_code(key: Key) -> Option<(u8, bool, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn candidate_navigation_keeps_the_rdp_input_method_active() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 200.0));
+        let mut view = DesktopView::default();
+        let mut sent = Vec::new();
+        let mut draw = |events, request_focus| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.interact(rect, ui.id().with("rdp"), egui::Sense::click());
+                    if request_focus {
+                        response.request_focus();
+                    }
+                    if response.has_focus() {
+                        retain_focus(&response);
+                        for event in ui.input(|input| input.events.clone()) {
+                            handle(event, &mut view, &mut |input| sent.push(input));
+                        }
+                        paint_ime(ui, &view, rect, 1.0, Some(rect));
+                    }
+                    let other = Rect::from_min_size(egui::pos2(0.0, 210.0), vec2(80.0, 20.0));
+                    let _ = ui.put(other, egui::Button::new("other"));
+                },
+            );
+            output.textures_delta.clear();
+            assert!(output.platform_output.ime.is_some());
+        };
+        draw(Vec::new(), true);
+        draw(
+            vec![Event::Ime(egui::ImeEvent::Preedit {
+                text: "zhong".into(),
+                active_range_chars: None,
+            })],
+            false,
+        );
+        for key in [Key::ArrowDown, Key::Tab, Key::Escape] {
+            draw(
+                vec![Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                    repeat: false,
+                }],
+                false,
+            );
+        }
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn rdp_ime_anchors_inside_the_visible_desktop_and_clears_the_committed_preview() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::pos2(-40.0, -20.0), vec2(600.0, 450.0));
+        let visible = Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 200.0));
+        let mut view = DesktopView {
+            position: Some((300, 250)),
+            ..Default::default()
+        };
+        let mut sent = Vec::new();
+        for (event, composing) in [
+            (
+                egui::ImeEvent::Preedit {
+                    text: "zhong".into(),
+                    active_range_chars: None,
+                },
+                true,
+            ),
+            (egui::ImeEvent::Commit("中".into()), false),
+        ] {
+            handle(Event::Ime(event), &mut view, &mut |input| sent.push(input));
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                paint_ime(ui, &view, rect, 1.5, Some(visible));
+            });
+            output.textures_delta.clear();
+            let ime = output.platform_output.ime.unwrap();
+            assert_eq!(ime.rect.min, egui::pos2(259.0, 180.0));
+            assert_eq!(ime.rect.max, visible.max);
+            assert_eq!(ime.rect, ime.cursor_rect);
+            assert_eq!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "zhong")
+                }),
+                composing
+            );
+        }
+        assert_eq!(sent.len(), 2);
+    }
     #[test]
     fn native_clipboard_shortcuts_send_one_physical_press_for_raw_and_semantic_events() {
         for (key, code, semantic) in [

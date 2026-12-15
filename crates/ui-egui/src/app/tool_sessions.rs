@@ -5,6 +5,65 @@ mod fixture;
 #[cfg(test)]
 mod tests;
 impl TomatoApp {
+    pub(super) fn poll_recording_shortcuts(&mut self, ctx: &egui::Context) {
+        use crate::tabs::screen_recording::ShortcutAction;
+        let mut start = None;
+        for tab in &mut self.tabs {
+            let Panel::Tool(tool) = &mut tab.panel else {
+                continue;
+            };
+            let Some(recording) = &mut tool.screen_recording else {
+                continue;
+            };
+            while let Some(action) = recording.next_shortcut() {
+                match action {
+                    ShortcutAction::Start if !tab.busy => {
+                        if let Some((request, control)) = recording.start(ctx) {
+                            start = Some((tab.id.clone(), request, control));
+                        }
+                    }
+                    ShortcutAction::Pause => {
+                        if let Some(control) = &recording.control {
+                            control.toggle_pause();
+                        }
+                    }
+                    ShortcutAction::Stop => {
+                        if let Some(control) = &recording.control {
+                            control.stop();
+                        }
+                    }
+                    ShortcutAction::Start => {}
+                }
+            }
+        }
+        if let Some((id, request, control)) = start {
+            self.submit(
+                &id,
+                Command::ScreenRecording {
+                    request: Box::new(request),
+                    control: Some(control),
+                },
+                Purpose::Normal,
+            );
+        }
+    }
+
+    pub(super) fn prepare_screen_recording(&self, tool: &mut ToolState) {
+        if tool.kind == "screen_recording" {
+            let path = self
+                .repository
+                .location()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(Store::default_path)
+                .with_file_name(tomato_core::screen_recording::FILE_NAME);
+            tool.screen_recording = Some(Box::new(crate::tabs::screen_recording::State::new(
+                path,
+                self.runtime
+                    .as_ref()
+                    .map(|runtime| runtime.handle().clone()),
+            )));
+        }
+    }
     pub(super) fn prepare_game_dungeons(&self, tool: &mut ToolState) {
         if let Some(state) = &mut tool.game_dungeons {
             state.path = self

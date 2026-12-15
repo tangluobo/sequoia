@@ -247,6 +247,7 @@ impl<'app> WgpuWinitApp<'app> {
                 &egui_ctx,
                 wgpu_options,
                 self.native_options.wgpu_preferred_backend,
+                self.native_options.wgpu_preferred_dx12_presentation,
                 self.native_options.viewport.transparent.unwrap_or(false),
                 egui_wgpu::RendererOptions {
                     msaa_samples: self.native_options.multisampling as _,
@@ -1017,7 +1018,12 @@ impl WgpuWinitRunning<'_> {
                         shared.resized_viewport = viewport_id;
                         shared.painter.on_window_resize_state_change(id, true);
                     }
-                    shared.painter.on_window_resized(id, width, height);
+                    // Windows can deliver older client sizes after the window has
+                    // settled. The painter reads the current size before presenting,
+                    // so configuring here would rebuild the swapchain for stale sizes.
+                    if !cfg!(target_os = "windows") {
+                        shared.painter.on_window_resized(id, width, height);
+                    }
                     repaint_asap = true;
                 }
             }

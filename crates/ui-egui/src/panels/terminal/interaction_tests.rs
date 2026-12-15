@@ -17,17 +17,23 @@ fn read(tab: &mut Tab) {
     }
 }
 fn wait(tab: &mut Tab, text: &str) {
+    wait_until(tab, text, |contents| contents.contains(text));
+}
+
+fn wait_until(tab: &mut Tab, description: &str, ready: impl Fn(&str) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         read(tab);
-        if let Panel::Terminal { parser, .. } = &tab.panel
-            && parser.screen().contents().contains(text)
-        {
-            break;
+        let Panel::Terminal { parser, .. } = &tab.panel else {
+            unreachable!()
+        };
+        let contents = parser.screen().contents();
+        if ready(&contents) {
+            return;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "fixture terminal did not produce {text}"
+            "fixture terminal did not produce {description}\n{contents}"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -55,6 +61,113 @@ fn clipboard_actions_leave_the_terminal_ready_for_keyboard_input() -> anyhow::Re
     if let Panel::Terminal { session, .. } = tab.panel {
         runtime.block_on(session.shutdown());
     }
+    Ok(())
+}
+
+#[test]
+fn held_enter_submits_only_once_in_a_windows_local_terminal() -> anyhow::Result<()> {
+    use egui::{Event, Key, Modifiers};
+
+    let directory = tempfile::tempdir()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut connection = tomato_core::Connection::new("LOCAL_TERMINAL");
+    connection.set("terminalType", "cmd");
+    connection.set(
+        "localDirectoryPath",
+        directory.path().to_string_lossy().as_ref(),
+    );
+    let mut tab = crate::tabs::create_tab(connection, Some(runtime.handle()))?;
+    wait(&mut tab, ">");
+    if let Panel::Terminal { session, .. } = &tab.panel {
+        session.write("prompt REPEAT_FIXTURE$G$S\r")?;
+    }
+    wait(&mut tab, "REPEAT_FIXTURE>");
+
+    let ctx = egui::Context::default();
+    let mut icons = crate::icons::Icons::default();
+    let mut frame = |tab: &mut Tab, events, focused| {
+        read(tab);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 700.),
+                )),
+                events,
+                focused,
+                ..Default::default()
+            },
+            |ui| {
+                render(ui, tab, &mut icons);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let key = |key, pressed, repeat| Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut tab, vec![], true);
+    frame(&mut tab, vec![], true);
+    frame(
+        &mut tab,
+        vec![
+            Event::Text("echo tomato-repeat-first".into()),
+            key(Key::Enter, true, false),
+        ],
+        true,
+    );
+    for _ in 0..4 {
+        frame(&mut tab, vec![key(Key::Enter, true, true); 4], true);
+    }
+    // winit can still report repeat when egui has cleared its keys on focus loss.
+    frame(&mut tab, vec![Event::WindowFocused(false)], false);
+    frame(
+        &mut tab,
+        vec![Event::WindowFocused(true), key(Key::Enter, true, true)],
+        true,
+    );
+    frame(
+        &mut tab,
+        vec![
+            key(Key::Enter, false, false),
+            key(Key::Enter, true, false),
+            key(Key::Enter, false, false),
+            Event::Text("echo tomato-repeat-secondXX".into()),
+            key(Key::Backspace, true, false),
+            key(Key::Backspace, true, true),
+            key(Key::Backspace, false, false),
+            key(Key::Enter, true, false),
+        ],
+        true,
+    );
+    wait_until(&mut tab, "second command output and prompt", |contents| {
+        contents.lines().any(|line| line == "tomato-repeat-second")
+            && contents.trim_end().ends_with("REPEAT_FIXTURE>")
+    });
+    let Panel::Terminal {
+        parser, session, ..
+    } = tab.panel
+    else {
+        unreachable!()
+    };
+    let contents = parser.screen().contents();
+    assert!(contents.lines().any(|line| line == "tomato-repeat-first"));
+    assert_eq!(
+        contents
+            .lines()
+            .filter(|line| line.starts_with("REPEAT_FIXTURE>"))
+            .count(),
+        4,
+        "{contents}"
+    );
+    runtime.block_on(session.shutdown());
     Ok(())
 }
 

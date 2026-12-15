@@ -16,6 +16,11 @@ VERSION = '3.13'
 NSIS_URL = f'https://downloads.sourceforge.net/project/nsis/NSIS%203/{VERSION}/nsis-{VERSION}.zip'
 # Pinned against https://nsis-dev.github.io/release-data/versions.json.
 NSIS_SHA256 = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
+PYTHON_VERSION = '3.13.17'
+PYTHON_ARCHIVE = f'python-{PYTHON_VERSION}-embed-amd64.zip'
+PYTHON_URL = f'https://www.python.org/ftp/python/{PYTHON_VERSION}/{PYTHON_ARCHIVE}'
+# Pinned against https://www.python.org/downloads/release/python-31317/.
+PYTHON_SHA256 = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
 
 def quoted(value):
     value = str(value)
@@ -66,30 +71,33 @@ def manifest(stage):
     lines.append('!macroend')
     return '\n'.join(lines) + '\n'
 
-def compiler(offline, directory):
-    override = os.environ.get('TOMATO_MAKENSIS')
-    if override:
-        return str(Path(override).resolve(strict=True))
+def verified_archive(name, url, digest, max_size, offline):
     cache = ROOT / 'target' / 'build-tools'
-    archive = cache / f'nsis-{VERSION}.zip'
-    max_size = 4 * 1024 * 1024
+    archive = cache / name
     cached = archive.is_file()
     if cached:
         with archive.open('rb') as source:
             content = source.read(max_size + 1)
     else:
         if offline:
-            raise RuntimeError('Verified NSIS cache unavailable in offline mode')
-        with urllib.request.urlopen(NSIS_URL, timeout=60) as response:
+            raise RuntimeError(f'Verified {name} cache unavailable in offline mode')
+        with urllib.request.urlopen(url, timeout=60) as response:
             content = response.read(max_size + 1)
-    if len(content) > max_size or hashlib.sha256(content).hexdigest() != NSIS_SHA256:
-        raise RuntimeError('NSIS archive checksum mismatch')
+    if len(content) > max_size or hashlib.sha256(content).hexdigest() != digest:
+        raise RuntimeError(f'{name} archive checksum mismatch')
     if not cached:
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as temporary:
             downloaded = Path(temporary) / archive.name
             downloaded.write_bytes(content)
             downloaded.replace(archive)
+    return content
+
+def compiler(offline, directory):
+    override = os.environ.get('TOMATO_MAKENSIS')
+    if override:
+        return str(Path(override).resolve(strict=True))
+    content = verified_archive(f'nsis-{VERSION}.zip', NSIS_URL, NSIS_SHA256, 4 * 1024 * 1024, offline)
     # Cargo's cache may omit files from an extracted compiler directory.
     directory = directory.resolve()
     with zipfile.ZipFile(io.BytesIO(content)) as source:
@@ -102,6 +110,27 @@ def compiler(offline, directory):
     if not tool.is_file():
         raise RuntimeError('Verified NSIS archive is missing makensis.exe')
     return str(tool)
+
+def bundle_python(stage, offline):
+    with (stage / 'tomato.exe').open('rb') as binary:
+        if binary.read(2) != b'MZ':
+            return False
+        binary.seek(0x3c)
+        binary.seek(int.from_bytes(binary.read(4), 'little'))
+        if binary.read(6) != b'PE\0\0\x64\x86':
+            return False
+    content = verified_archive(PYTHON_ARCHIVE, PYTHON_URL, PYTHON_SHA256, 16 * 1024 * 1024, offline)
+    runtime = stage / 'script-runtime' / 'python'
+    if not runtime.resolve().is_relative_to(stage):
+        raise ValueError('Python runtime escapes the package payload')
+    runtime.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        for item in archive.infolist():
+            path = runtime / item.filename
+            if not path.resolve().is_relative_to(runtime) or item.file_size > 32 * 1024 * 1024:
+                raise RuntimeError('Invalid Python runtime archive entry')
+        archive.extractall(runtime)
+    return True
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -118,6 +147,8 @@ def main():
     output = args.output.resolve()
     if output.exists() or output.is_relative_to(stage):
         raise ValueError('Installer output must be new and outside the payload')
+    payload(stage)
+    python_bundled = bundle_python(stage, args.offline)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary_root = ROOT / 'target' / 'installer-build'
     temporary_root.mkdir(parents=True, exist_ok=True)
@@ -135,6 +166,8 @@ def main():
     output.with_suffix(output.suffix + '.json').write_text(json.dumps({
         'version': args.version, 'sha256': digest, 'nsisVersion': VERSION,
         'nsisSource': NSIS_URL, 'nsisArchiveSha256': NSIS_SHA256,
+        'pythonVersion': PYTHON_VERSION if python_bundled else None,
+        'pythonArchiveSha256': PYTHON_SHA256 if python_bundled else None,
         'payloadFiles': len(payload(stage)[0]), 'installed': False,
         'savedConfigurationModified': False,
     }, indent=2), encoding='utf-8')

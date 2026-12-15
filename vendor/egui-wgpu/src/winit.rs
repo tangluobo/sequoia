@@ -150,18 +150,22 @@ impl Painter {
     ) -> Result<(), crate::WgpuError> {
         profiling::function_scope!();
 
-        let Some(old_state) = self.surfaces.remove(&viewport_id) else {
+        let Some(SurfaceState {
+            surface: old_surface,
+            width,
+            height,
+            resizing,
+            ..
+        }) = self.surfaces.remove(&viewport_id)
+        else {
             return Ok(());
         };
 
+        // DirectComposition allows one target of this kind per HWND. Release
+        // the old target before installing a new swap chain on that window.
+        drop(old_surface);
         let surface = self.instance.create_surface(Arc::clone(window))?;
-        self.install_surface(
-            surface,
-            viewport_id,
-            old_state.width,
-            old_state.height,
-            old_state.resizing,
-        );
+        self.install_surface(surface, viewport_id, width, height, resizing);
         Ok(())
     }
 
@@ -241,13 +245,30 @@ impl Painter {
         viewport_id: ViewportId,
         size: winit::dpi::PhysicalSize<u32>,
     ) -> Result<(), crate::WgpuError> {
-        if self.render_state.is_none() {
+        let initializing = self.render_state.is_none();
+        if initializing {
             let render_state =
                 RenderState::create(&self.config, &self.instance, Some(&surface), self.options)
                     .await?;
             self.render_state = Some(render_state);
         }
+        #[cfg(windows)]
+        let validation = self.render_state.as_ref().filter(|_| initializing).map(|state| {
+            state.device.push_error_scope(wgpu::ErrorFilter::Validation)
+        });
         self.install_surface(surface, viewport_id, size.width, size.height, false);
+        #[cfg(windows)]
+        if let Some(validation) = validation
+            && let Some(error) = validation.pop().await
+        {
+            // A rejected DXGI swap chain is reported asynchronously by wgpu.
+            // Return it while the caller can still try a different configuration.
+            self.surfaces.remove(&viewport_id);
+            self.depth_texture_view.remove(&viewport_id);
+            self.msaa_texture_view.remove(&viewport_id);
+            self.render_state = None;
+            return Err(crate::WgpuError::ConfigureStartupSurfaceError(error));
+        }
         Ok(())
     }
 

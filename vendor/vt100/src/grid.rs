@@ -98,6 +98,26 @@ impl Grid {
         self.pos
     }
 
+    pub fn line_cols(&self) -> u16 {
+        self.drawing_row(self.pos.row).map_or(self.size.cols, |row| row.rendition.columns(self.size.cols))
+    }
+
+    pub fn set_line_rendition(&mut self, rendition: crate::row::LineRendition) {
+        self.current_row_mut().set_rendition(rendition);
+        self.col_clamp();
+    }
+
+    pub fn origin_mode(&self) -> bool {
+        self.origin_mode
+    }
+
+    pub fn report_pos(&self) -> Pos {
+        Pos {
+            row: if self.origin_mode { self.pos.row.saturating_sub(self.scroll_top) } else { self.pos.row },
+            col: self.pos.col.min(self.line_cols().saturating_sub(1)),
+        }
+    }
+
     pub fn set_pos(&mut self, mut pos: Pos) {
         if self.origin_mode {
             pos.row = pos.row.saturating_add(self.scroll_top);
@@ -685,7 +705,7 @@ impl Grid {
     }
 
     pub fn col_wrap(&mut self, width: u16, wrap: bool) {
-        if self.pos.col > self.size.cols - width {
+        if self.pos.col > self.line_cols().saturating_sub(width) {
             let mut prev_pos = self.pos;
             self.pos.col = 0;
             let scrolled = self.row_inc_scroll(1);
@@ -732,9 +752,7 @@ impl Grid {
     }
 
     fn col_clamp(&mut self) {
-        if self.pos.col > self.size.cols - 1 {
-            self.pos.col = self.size.cols - 1;
-        }
+        self.pos.col = self.pos.col.min(self.line_cols().saturating_sub(1));
     }
 }
 

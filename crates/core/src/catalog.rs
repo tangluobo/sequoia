@@ -36,6 +36,7 @@ pub const KINDS: &[ConnectionKind] = &[
     kind("FTP_SERVER", "FTP 文件服务", "服务器", 2121, "ftp-server"),
     kind("SMB_SERVER", "SMB 文件共享", "服务器", 445, "pending"),
     kind("TOOL", "工具", "工具", 0, "tools"),
+    kind("TN3270", "TN3270 / IBM 3270", "终端", 23, "tn3270"),
 ];
 
 const fn kind(
@@ -111,6 +112,7 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("resource_extractor", "资源提取"),
     ("port_mapping", "TCP 端口映射"),
     ("downloader", "下载器"),
+    ("screen_recording", "屏幕录制"),
     ("color_transpose_game", "颜色转置"),
     ("music_downloader", "无损音乐下载"),
     ("game_dungeons", "游戏副本管理"),

@@ -156,6 +156,13 @@ impl TomatoApp {
                 },
                 async {
                     let _ = tokio::time::timeout_at(
+                        started + Duration::from_secs(6),
+                        tomato_services::screen_recording::wait_for_idle(),
+                    )
+                    .await;
+                },
+                async {
+                    let _ = tokio::time::timeout_at(
                         started + Duration::from_secs(40),
                         tomato_services::cloud::certificate::wait_cleanup(),
                     )

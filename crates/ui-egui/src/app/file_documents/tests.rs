@@ -199,24 +199,16 @@ fn nested_file_editors_keep_browse_tab_and_cancelled_connection_close_preserves_
     let path = d.directory.path().join("files/first.md");
     d.app
         .open_file_document(&owner, path.to_string_lossy().replace('\\', "/"));
-    d.drain()?;
-    let id = d
+    let editor = d
         .app
         .tabs
         .iter()
         .find(|t| matches!(&t.panel,Panel::Editor{markdown,..}if markdown.file_embedded))
-        .unwrap()
-        .id
-        .clone();
+        .unwrap();
+    let id = editor.id.clone();
+    assert!(editor.busy);
+    assert!(!editor.workspace_visible());
     assert_eq!(d.app.active.as_deref(), Some(owner.as_str()));
-    assert!(
-        !d.app
-            .tabs
-            .iter()
-            .find(|t| t.id == id)
-            .unwrap()
-            .workspace_visible()
-    );
     fn draw(d: &mut Driver, owner: &str, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
         let context = d.app.context.clone();
         let mut intent = None;
@@ -252,8 +244,12 @@ fn nested_file_editors_keep_browse_tab_and_cancelled_connection_close_preserves_
             .collect()
     }
     let labels = draw(&mut d, &owner, vec![]);
-    d.drain()?;
     assert!(labels.iter().any(|(s, _)| s == "浏览"));
+    assert!(!labels.iter().any(|(s, _)| s == "正在处理…"));
+    d.drain()?;
+    assert!(
+        matches!(&d.app.tabs.iter().find(|t|t.id==id).unwrap().panel,Panel::Editor{text,..}if text=="# actual bytes")
+    );
     d.app.handle_intent(
         &id,
         Intent::Save(path.join("missing.md"), "# actual bytes".into()),

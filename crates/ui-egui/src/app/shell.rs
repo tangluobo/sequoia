@@ -58,6 +58,7 @@ const TOOL_ITEMS: &[(&str, &str, &str)] = &[
         "从EXE/DLL中提取嵌入资源",
     ),
     ("downloader", "下载器", "多线程分段下载与动态任务再分配"),
+    ("screen_recording", "屏幕录制", "录制屏幕或窗口为 MP4"),
 ];
 
 pub(super) fn tab_icon(tab: &Tab) -> Option<&'static str> {

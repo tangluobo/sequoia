@@ -1,5 +1,27 @@
 use crate::app::tree_rename::tests::Driver;
 use egui::{Key, Modifiers, PointerButton};
+
+#[test]
+fn connection_tree_paints_selected_and_hovered_rows_in_blue() -> anyhow::Result<()> {
+    let mut driver = Driver::new()?;
+    let selected = driver.point("local_fixture");
+    let hovered = driver.point("sql_fixture");
+    driver.click(selected, PointerButton::Primary, Modifiers::NONE);
+    driver.frame(vec![egui::Event::PointerMoved(hovered)]);
+    let shapes = driver.frame(vec![]).shapes;
+
+    for (point, color) in [
+        (selected, egui::Color32::from_rgb(205, 232, 255)),
+        (hovered, egui::Color32::from_rgb(224, 241, 255)),
+    ] {
+        assert!(shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Rect(rect) if rect.rect.contains(point) && rect.fill == color
+        )));
+    }
+    Ok(())
+}
+
 #[test]
 fn unloaded_folder_arrow_loads_real_children_then_keyboard_expands_and_collapses()
 -> anyhow::Result<()> {

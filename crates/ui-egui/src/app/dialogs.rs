@@ -10,10 +10,16 @@ impl TomatoApp {
         };
         let folder = dialog.draft.kind.is_none();
         let music = music::is_music(&dialog.draft);
+        let recording =
+            dialog.draft.kind() == "TOOL" && dialog.draft.text("toolType") == "screen_recording";
         let title = if folder {
             "新建目录"
         } else if music {
             "无损音乐下载配置"
+        } else if recording && !dialog.editing {
+            "添加屏幕录制"
+        } else if recording {
+            "编辑屏幕录制"
         } else if dialog.editing {
             "编辑连接"
         } else {
@@ -27,20 +33,22 @@ impl TomatoApp {
         egui::Window::new(title)
             .id(egui::Id::new(if music {
                 "music-config"
+            } else if recording {
+                "screen-recording-config"
             } else {
                 "connection-config"
             }))
             .open(&mut open)
             .default_size(if folder {
                 [300.0, 160.0]
-            } else if music {
+            } else if music || recording {
                 [490.0, 210.0]
             } else {
                 [780.0, 800.0]
             })
             .min_size(if folder {
                 [300.0, 160.0]
-            } else if music {
+            } else if music || recording {
                 [400.0, 170.0]
             } else {
                 [560.0, 520.0]
@@ -194,6 +202,11 @@ impl TomatoApp {
                                                 ("username", "用户名：", false),
                                                 ("password", "密码：", true),
                                             ] {
+                                                if kind == "TN3270"
+                                                    && matches!(key, "username" | "password")
+                                                {
+                                                    continue;
+                                                }
                                                 form_field(
                                                     ui,
                                                     &mut dialog.draft,
@@ -348,7 +361,13 @@ impl TomatoApp {
         } else if !open || cancel || back {
             self.dialog = None;
             if back {
-                self.picker = Some(if music { 5 } else { 0 });
+                self.picker = Some(if music {
+                    5
+                } else if recording {
+                    3
+                } else {
+                    0
+                });
             }
         }
     }
@@ -376,6 +395,10 @@ impl TomatoApp {
         if draft.options.get("savePassword") == Some(&serde_json::Value::Bool(false)) {
             draft.set("password", serde_json::Value::Null);
         }
+        let new_recording = (!dialog.editing
+            && draft.kind() == "TOOL"
+            && draft.text("toolType") == "screen_recording")
+            .then(|| draft.clone());
         let mut next = self.store.clone();
         if let Some(index) = next.connections.iter().position(|c| c.id == draft.id) {
             next.connections[index] = draft;
@@ -396,6 +419,20 @@ impl TomatoApp {
                         }
                     }
                     self.dialog = None;
+                    if let Some(recording) = new_recording {
+                        self.section = 0;
+                        let mut parent = recording.parent_id.as_deref();
+                        while let Some(id) = parent {
+                            self.collapsed.remove(id);
+                            parent = self
+                                .store
+                                .connections
+                                .iter()
+                                .find(|connection| connection.id == id)
+                                .and_then(|connection| connection.parent_id.as_deref());
+                        }
+                        self.open_connection(recording);
+                    }
                 }
             }
             Err(error) => self.error = Some(error.to_string()),

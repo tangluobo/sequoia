@@ -77,7 +77,7 @@ fn lcd_gpu_blends_rgb_coverage_on_white_selection_and_translucent_text()
                 egui::TextureOptions::NEAREST,
             ),
         );
-        for background in [[255u8; 3], [201, 235, 198], [32, 32, 32]] {
+        for background in [[255u8; 3], [205, 232, 255], [224, 241, 255], [32, 32, 32]] {
             for foreground in [
                 egui::Color32::BLACK,
                 egui::Color32::WHITE,

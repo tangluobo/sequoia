@@ -407,7 +407,8 @@ impl InputState {
                 } => {
                     if *pressed {
                         let first_press = keys_down.insert(*key);
-                        *repeat = !first_press;
+                        // A native repeat may arrive after focus loss cleared keys_down.
+                        *repeat |= !first_press;
                     } else {
                         keys_down.remove(key);
                     }

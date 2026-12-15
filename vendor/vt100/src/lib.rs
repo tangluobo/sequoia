@@ -48,13 +48,17 @@
 
 mod attrs;
 mod cell;
+mod emulation;
 mod grid;
 mod parser;
 mod row;
 mod screen;
+mod sixel;
 mod term;
 
 pub use attrs::Color;
 pub use cell::Cell;
 pub use parser::Parser;
+pub use row::LineRendition;
 pub use screen::{MouseProtocolEncoding, MouseProtocolMode, Screen};
+pub use sixel::SixelImage;

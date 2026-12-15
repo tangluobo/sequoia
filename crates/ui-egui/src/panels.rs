@@ -19,6 +19,7 @@ pub(crate) mod music;
 mod port_mapping;
 mod redis;
 mod remote_table;
+mod screen_recording;
 mod server;
 mod shortcut;
 mod sql;
@@ -142,10 +143,10 @@ pub fn render_with_connections(
     let owns_progress = sql_editor
         || designer
         || table_data
-        || matches!(&tab.panel, Panel::Editor { path, markdown, .. }
-            if markdown.saving && crate::tabs::markdown::is_markdown(path))
+        || matches!(&tab.panel, Panel::Editor { path, .. }
+            if crate::tabs::markdown::is_markdown(path))
         || matches!(&tab.panel, Panel::Mongo { .. } | Panel::Redis { .. })
-        || matches!(&tab.panel,Panel::Tool(tool) if matches!(tool.kind.as_str(),"hosts_file"|"trae_session"|"resource_extractor"|"music_downloader"|"game_dungeons"));
+        || matches!(&tab.panel,Panel::Tool(tool) if matches!(tool.kind.as_str(),"hosts_file"|"trae_session"|"resource_extractor"|"music_downloader"|"game_dungeons"|"screen_recording"));
     if tab.busy && !owns_progress {
         ui.horizontal(|ui| {
             ui.spinner();

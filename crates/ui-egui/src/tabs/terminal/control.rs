@@ -1,8 +1,14 @@
 //! Small VT control side channel: display parsing remains owned by vt100.
+use tomato_core::ssh_terminal::TerminalType;
+mod legacy;
+
 #[derive(Default)]
 pub struct Control {
     sequence: Vec<u8>,
     osc: bool,
+    profile: Option<TerminalType>,
+    utf8_tail: u8,
+    legacy: Option<legacy::Decoder>,
 }
 #[derive(Default)]
 pub struct Actions {
@@ -10,67 +16,163 @@ pub struct Actions {
     pub directory: Option<String>,
 }
 impl Control {
+    pub fn configure(&mut self, profile: TerminalType) {
+        if self.profile != Some(profile) {
+            self.legacy = profile.legacy().then(|| legacy::Decoder::new(profile));
+        }
+        self.profile = Some(profile);
+    }
+
     pub fn process(&mut self, bytes: &[u8], parser: &mut vt100::Parser) -> Actions {
         let mut actions = Actions::default();
+        if let Some(decoder) = &mut self.legacy {
+            for &byte in bytes {
+                decoder.feed(byte, parser, &mut actions.replies);
+            }
+            return actions;
+        }
         for &byte in bytes {
-            parser.process(&[byte]);
-            if self.sequence.is_empty() {
-                if byte == 27 {
-                    self.sequence.push(byte);
-                }
-                continue;
-            }
-            self.sequence.push(byte);
-            if self.sequence.len() > 4096 {
-                self.sequence.clear();
-                self.osc = false;
-                continue;
-            }
-            if self.sequence.len() == 2 {
-                match byte {
-                    b']' => self.osc = true,
-                    b'[' => {}
-                    b'Z' => {
-                        actions.replies.push("\x1b[?62;4c".into());
-                        self.sequence.clear();
-                    }
-                    _ => self.sequence.clear(),
-                };
-                continue;
-            }
-            if self.osc {
-                if byte == 7 || self.sequence.ends_with(b"\x1b\\") {
-                    let end = self.sequence.len() - if byte == 7 { 1 } else { 2 };
-                    if let Some(path) = directory(&self.sequence[2..end]) {
-                        actions.directory = Some(path);
-                    }
-                    self.sequence.clear();
-                    self.osc = false;
-                }
-            } else if (0x40..=0x7e).contains(&byte) {
-                let reply = match self.sequence.as_slice() {
-                    b"\x1b[c" | b"\x1b[0c" => Some("\x1b[?62;4c".into()),
-                    b"\x1b[>c" | b"\x1b[>0c" => Some("\x1b[>0;136;0c".into()),
-                    b"\x1b[5n" => Some("\x1b[0n".into()),
-                    b"\x1b[6n" | b"\x1b[?6n" => {
-                        let (row, col) = parser.screen().cursor_position();
-                        Some(format!(
-                            "\x1b[{}{};{}R",
-                            if self.sequence[2] == b'?' { "?" } else { "" },
-                            row + 1,
-                            col + 1
-                        ))
-                    }
-                    _ => None,
-                };
-                if let Some(reply) = reply {
-                    actions.replies.push(reply);
-                }
-                self.sequence.clear();
+            let raw = [byte];
+            let expanded = [27, byte.wrapping_sub(0x40)];
+            let input = if self.profile.is_some() && self.is_c1(byte) {
+                &expanded[..]
+            } else {
+                &raw[..]
+            };
+            for &byte in input {
+                self.advance(byte, parser, &mut actions);
             }
         }
         actions
     }
+
+    fn is_c1(&mut self, byte: u8) -> bool {
+        if self.utf8_tail > 0 && (0x80..=0xbf).contains(&byte) {
+            self.utf8_tail -= 1;
+            return false;
+        }
+        self.utf8_tail = match byte {
+            0xc2..=0xdf => 1,
+            0xe0..=0xef => 2,
+            0xf0..=0xf4 => 3,
+            _ => 0,
+        };
+        matches!(byte, 0x84 | 0x85 | 0x88 | 0x8d..=0x90 | 0x98 | 0x9b..=0x9f)
+    }
+
+    fn advance(&mut self, byte: u8, parser: &mut vt100::Parser, actions: &mut Actions) {
+        parser.process(&[byte]);
+        if self.sequence.is_empty() {
+            if byte == 27 {
+                self.sequence.push(byte);
+            }
+            return;
+        }
+        self.sequence.push(byte);
+        if self.sequence.len() > 4096 {
+            self.sequence.clear();
+            self.osc = false;
+            return;
+        }
+        if self.sequence.len() == 2 {
+            match byte {
+                b']' => self.osc = true,
+                b'[' => {}
+                b'Z' => {
+                    actions.replies.push(primary(self.profile).into());
+                    self.sequence.clear();
+                }
+                _ => self.sequence.clear(),
+            };
+            return;
+        }
+        if self.osc {
+            if byte == 7 || self.sequence.ends_with(b"\x1b\\") {
+                let end = self.sequence.len() - if byte == 7 { 1 } else { 2 };
+                if let Some(path) = directory(&self.sequence[2..end]) {
+                    actions.directory = Some(path);
+                }
+                self.sequence.clear();
+                self.osc = false;
+            }
+        } else if (0x40..=0x7e).contains(&byte) {
+            let reply = match self.sequence.as_slice() {
+                b"\x1b[c" | b"\x1b[0c" => Some(primary(self.profile).into()),
+                b"\x1b[>c" | b"\x1b[>0c" => secondary(self.profile).map(str::to_owned),
+                b"\x1b[5n" => Some("\x1b[0n".into()),
+                b"\x1b[6n" | b"\x1b[?6n" => {
+                    let (row, col) = if self.profile.is_some() {
+                        parser.screen().reported_cursor_position()
+                    } else {
+                        parser.screen().cursor_position()
+                    };
+                    Some(format!(
+                        "\x1b[{}{};{}R",
+                        if self.sequence[2] == b'?' { "?" } else { "" },
+                        row + 1,
+                        col + 1
+                    ))
+                }
+                _ if self.profile.is_some() && self.sequence.ends_with(b"$p") => {
+                    report_mode(&self.sequence, parser.screen())
+                }
+                _ => None,
+            };
+            if let Some(reply) = reply {
+                actions.replies.push(reply);
+            }
+            self.sequence.clear();
+        }
+    }
+}
+
+fn primary(profile: Option<TerminalType>) -> &'static str {
+    match profile {
+        Some(TerminalType::Vt100) => "\x1b[?1;2c",
+        Some(TerminalType::Vt102) => "\x1b[?6c",
+        Some(TerminalType::Vt220) => "\x1b[?62;22c",
+        Some(TerminalType::Vt320) => "\x1b[?63;22c",
+        Some(TerminalType::Linux) => "\x1b[?6c",
+        Some(TerminalType::Ansi | TerminalType::ScoAnsi) => "\x1b[?1;0c",
+        Some(TerminalType::Xterm | TerminalType::Xterm256) => "\x1b[?62;4;22c",
+        Some(
+            TerminalType::Wyse50
+            | TerminalType::Wyse60
+            | TerminalType::Tvi910
+            | TerminalType::Tvi925,
+        ) => "",
+        None => "\x1b[?62;4c",
+    }
+}
+
+fn secondary(profile: Option<TerminalType>) -> Option<&'static str> {
+    match profile {
+        Some(TerminalType::Vt220) => Some("\x1b[>1;0;0c"),
+        Some(TerminalType::Vt320) => Some("\x1b[>24;0;0c"),
+        Some(
+            TerminalType::Vt100
+            | TerminalType::Vt102
+            | TerminalType::Linux
+            | TerminalType::Ansi
+            | TerminalType::ScoAnsi,
+        ) => None,
+        _ => Some("\x1b[>0;136;0c"),
+    }
+}
+
+fn report_mode(sequence: &[u8], screen: &vt100::Screen) -> Option<String> {
+    let digits = std::str::from_utf8(sequence)
+        .ok()?
+        .strip_prefix("\x1b[")?
+        .strip_suffix("$p")?;
+    let (prefix, digits) = digits
+        .strip_prefix('?')
+        .map_or(("", digits), |digits| ("?", digits));
+    let mode: u16 = digits.parse().ok()?;
+    let value = screen
+        .reported_mode(!prefix.is_empty(), mode)
+        .map_or(0, |set| if set { 1 } else { 2 });
+    Some(format!("\x1b[{prefix}{mode};{value}$y"))
 }
 fn directory(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("7;file://")?;
@@ -92,6 +194,60 @@ fn directory(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_profiles_use_their_native_cursor_and_erase_commands() {
+        for profile in [
+            TerminalType::Wyse50,
+            TerminalType::Wyse60,
+            TerminalType::Tvi910,
+            TerminalType::Tvi925,
+        ] {
+            let mut parser = vt100::Parser::new(8, 80, 0);
+            parser.enable_emulation();
+            let mut control = Control::default();
+            control.configure(profile);
+            control.process(b"\x1b=!", &mut parser);
+            control.process(b"#ABCD", &mut parser);
+            assert_eq!(parser.screen().cell(1, 3).unwrap().contents(), "A");
+            let actions = control.process(b"\x1b?\x1b=!%\x1bT", &mut parser);
+            assert_eq!(actions.replies, ["!'\r"]);
+            assert_eq!(parser.screen().cell(1, 4).unwrap().contents(), "B");
+            assert!(!parser.screen().cell(1, 5).unwrap().has_contents());
+        }
+    }
+
+    #[test]
+    fn double_size_rows_and_sixel_leave_the_following_normal_line_unscaled() {
+        use vt100::LineRendition::*;
+        let mut parser = vt100::Parser::new(8, 10, 20);
+        parser.enable_emulation();
+        let mut control = Control::default();
+        control.configure(TerminalType::Vt320);
+        control.process(
+            b"\x1b#6ABCDEZ\x1b[2;1H\x1b#3HI\x1b[3;1H\x1b#4HI\x1b[4;1Hnormal",
+            &mut parser,
+        );
+        assert_eq!(parser.screen().line_rendition(0), DoubleWidth);
+        assert_eq!(parser.screen().line_rendition(1), DoubleHeightTop);
+        assert_eq!(parser.screen().line_rendition(2), DoubleHeightBottom);
+        assert_eq!(parser.screen().line_rendition(3), Normal);
+        assert_eq!(parser.screen().cell(0, 4).unwrap().contents(), "E");
+        assert!(!parser.screen().cell(0, 5).unwrap().has_contents());
+        control.process(b"\x1b[5;1H\x1bP9;1q\"1;1;2;6#1;2;100;0;0!2~", &mut parser);
+        assert!(parser.take_sixel_images().is_empty());
+        control.process(b"\x1b\\", &mut parser);
+        let images = parser.take_sixel_images();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].size, [2, 6]);
+        assert_eq!(images[0].row, 4);
+        assert!(
+            images[0]
+                .pixels
+                .iter()
+                .all(|pixel| *pixel == [255, 0, 0, 255])
+        );
+        assert_eq!(parser.screen().line_rendition(3), Normal);
+    }
     #[test]
     fn fragmented_controls_reply_using_current_cursor_and_decode_cwd() {
         let mut c = Control::default();
@@ -131,5 +287,28 @@ mod tests {
 
         control.process(b"\x1b[20h\x1bcg\nh", &mut parser);
         assert_eq!(parser.screen().cursor_position(), (1, 2));
+    }
+
+    #[test]
+    fn vt320_uses_its_device_identity_charset_tab_stops_and_c1_modes() {
+        let mut control = Control::default();
+        let mut parser = vt100::Parser::new(4, 12, 0);
+        parser.enable_emulation();
+        control.configure(TerminalType::Vt320);
+        assert_eq!(
+            control.process(b"\x1b[c\x1b[>c", &mut parser).replies,
+            ["\x1b[?63;22c", "\x1b[>24;0;0c"]
+        );
+        control.process(b"\x1b)0\x0elqk\x0f ", &mut parser);
+        control.process("丛".as_bytes(), &mut parser);
+        assert_eq!(parser.screen().contents(), "┌─┐ 丛");
+        control.process(b"\x1b[2;1H\x1b[3g\x1b[2;6H\x1bH\x1b[2;1H\tX", &mut parser);
+        assert_eq!(parser.screen().cell(1, 5).unwrap().contents(), "X");
+        control.process(b"\x9b?7l\x1b[3;12HAB", &mut parser);
+        assert_eq!(parser.screen().cell(2, 11).unwrap().contents(), "B");
+        assert_eq!(
+            control.process(b"\x9b?7$p", &mut parser).replies,
+            ["\x1b[?7;2$y"]
+        );
     }
 }

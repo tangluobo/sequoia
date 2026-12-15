@@ -81,6 +81,11 @@ pub struct Screen {
     visual_bell_count: usize,
 
     errors: usize,
+    emulation: Option<Box<crate::emulation::Emulation>>,
+    sixel: Option<crate::sixel::Dcs>,
+    pub(crate) sixel_images: Vec<crate::SixelImage>,
+    pub(crate) cell_pixel_height: u16,
+    graphics_generation: u64,
 }
 
 impl Screen {
@@ -108,13 +113,26 @@ impl Screen {
             visual_bell_count: 0,
 
             errors: 0,
+            emulation: None,
+            sixel: None,
+            sixel_images: Vec::new(),
+            cell_pixel_height: 16,
+            graphics_generation: 0,
         }
     }
 
     pub(crate) fn set_size(&mut self, rows: u16, cols: u16) {
+        if let Some(emulation) = &mut self.emulation {
+            emulation.resize(cols);
+        }
         self.grid.set_size(crate::grid::Size { rows, cols });
         self.alternate_grid
             .set_size(crate::grid::Size { rows, cols });
+    }
+
+    pub(crate) fn enable_emulation(&mut self) {
+        let cols = self.grid.size().cols;
+        self.emulation.get_or_insert_with(|| Box::new(crate::emulation::Emulation::new(cols)));
     }
 
     /// Returns the current size of the terminal.
@@ -565,6 +583,32 @@ impl Screen {
         (pos.row, pos.col)
     }
 
+    /// Cursor coordinates relative to the scrolling region in origin mode.
+    pub fn reported_cursor_position(&self) -> (u16, u16) {
+        let pos = self.grid().report_pos();
+        (pos.row, pos.col)
+    }
+
+    /// Report a supported ANSI or DEC private mode for DECRQM.
+    pub fn reported_mode(&self, private: bool, mode: u16) -> Option<bool> {
+        let emulation = self.emulation.as_ref()?;
+        Some(match (private, mode) {
+            (false, 4) => emulation.insert,
+            (false, 20) => self.mode(MODE_NEWLINE),
+            (true, 1) => self.application_cursor(),
+            (true, 6) => self.grid().origin_mode(),
+            (true, 7) => emulation.wrap,
+            (true, 25) => !self.hide_cursor(),
+            (true, 47 | 1047 | 1049) => self.alternate_screen(),
+            (true, 1000) => self.mouse_protocol_mode == MouseProtocolMode::PressRelease,
+            (true, 1002) => self.mouse_protocol_mode == MouseProtocolMode::ButtonMotion,
+            (true, 1003) => self.mouse_protocol_mode == MouseProtocolMode::AnyMotion,
+            (true, 1006) => self.mouse_protocol_encoding == MouseProtocolEncoding::Sgr,
+            (true, 2004) => self.bracketed_paste(),
+            _ => return None,
+        })
+    }
+
     /// Returns terminal escape sequences sufficient to set the current
     /// cursor state of the terminal.
     ///
@@ -605,6 +649,16 @@ impl Screen {
     #[must_use]
     pub fn cell(&self, row: u16, col: u16) -> Option<&crate::cell::Cell> {
         self.grid().visible_cell(crate::grid::Pos { row, col })
+    }
+
+    /// DEC character geometry of a visible row.
+    pub fn line_rendition(&self, row: u16) -> crate::LineRendition {
+        self.grid().visible_row(row).map_or(crate::LineRendition::Normal, |row| row.rendition)
+    }
+
+    /// Changes when the active raster display is erased or reset.
+    pub fn graphics_generation(&self) -> u64 {
+        self.graphics_generation
     }
 
     /// Number of retained history rows, without changing the viewport.
@@ -795,11 +849,19 @@ impl Screen {
     fn save_cursor(&mut self) {
         self.grid_mut().save_cursor();
         self.saved_attrs = self.attrs;
+        if let Some(emulation) = &mut self.emulation {
+            emulation.saved_charset = emulation.charset;
+            emulation.saved_wrap = emulation.wrap;
+        }
     }
 
     fn restore_cursor(&mut self) {
         self.grid_mut().restore_cursor();
         self.attrs = self.saved_attrs;
+        if let Some(emulation) = &mut self.emulation {
+            emulation.charset = emulation.saved_charset;
+            emulation.wrap = emulation.saved_wrap;
+        }
     }
 
     fn set_mode(&mut self, mode: u8) {
@@ -839,6 +901,7 @@ impl Screen {
     fn text(&mut self, c: char) {
         let pos = self.grid().pos();
         let size = self.grid().size();
+        let cols = self.grid().line_cols();
         let attrs = self.attrs;
 
         let width = c.width();
@@ -851,6 +914,9 @@ impl Screen {
             .try_into()
             // width() can only return 0, 1, or 2
             .unwrap();
+        if width > cols {
+            return;
+        }
 
         // it doesn't make any sense to wrap if the last column in a row
         // didn't already have contents. don't try to handle the case where a
@@ -861,12 +927,12 @@ impl Screen {
         // (xterm handles this by introducing the concept of triple width
         // cells, which i really don't want to do).
         let mut wrap = false;
-        if pos.col > size.cols - width {
+        if pos.col > cols - width {
             let last_cell = self
                 .grid()
                 .drawing_cell(crate::grid::Pos {
                     row: pos.row,
-                    col: size.cols - 1,
+                    col: cols - 1,
                 })
                 // pos.row is valid, since it comes directly from
                 // self.grid().pos() which we assume to always have a valid
@@ -876,7 +942,19 @@ impl Screen {
                 wrap = true;
             }
         }
-        self.grid_mut().col_wrap(width, wrap);
+        if let Some(emulation) = &self.emulation {
+            let insert = emulation.insert;
+            if width > 0 && !emulation.wrap && pos.col > cols - width {
+                self.grid_mut().col_set(cols - width);
+            } else {
+                self.grid_mut().col_wrap(width, wrap);
+            }
+            if insert && width > 0 {
+                self.ich(width);
+            }
+        } else {
+            self.grid_mut().col_wrap(width, wrap);
+        }
         let pos = self.grid().pos();
 
         if width == 0 {
@@ -1086,7 +1164,25 @@ impl Screen {
     }
 
     fn tab(&mut self) {
-        self.grid_mut().col_tab();
+        if self.emulation.is_some() {
+            self.move_tabs(1, false);
+        } else {
+            self.grid_mut().col_tab();
+        }
+    }
+
+    fn move_tabs(&mut self, count: u16, backwards: bool) {
+        if let Some(emulation) = &self.emulation {
+            let col = emulation.move_tabs(self.grid().pos().col, self.grid().size().cols, count, backwards);
+            self.grid_mut().col_set(col);
+        }
+    }
+
+    fn set_tab(&mut self, set: bool) {
+        let col = self.grid().pos().col;
+        if let Some(emulation) = &mut self.emulation {
+            emulation.set_tab(col, set);
+        }
     }
 
     fn lf(&mut self) {
@@ -1137,6 +1233,9 @@ impl Screen {
 
     // ESC c
     fn ris(&mut self) {
+        let enhanced = self.emulation.is_some();
+        let cell_pixel_height = self.cell_pixel_height;
+        let graphics_generation = self.graphics_generation.wrapping_add(1);
         let title = self.title.clone();
         let icon_name = self.icon_name.clone();
         let audible_bell_count = self.audible_bell_count;
@@ -1144,12 +1243,32 @@ impl Screen {
         let errors = self.errors;
 
         *self = Self::new(self.grid.size(), self.grid.scrollback_len());
+        self.cell_pixel_height = cell_pixel_height;
+        self.graphics_generation = graphics_generation;
+        if enhanced {
+            self.enable_emulation();
+        }
 
         self.title = title;
         self.icon_name = icon_name;
         self.audible_bell_count = audible_bell_count;
         self.visual_bell_count = visual_bell_count;
         self.errors = errors;
+    }
+
+    fn soft_reset(&mut self) {
+        if let Some(emulation) = &mut self.emulation {
+            emulation.charset = Default::default();
+            emulation.insert = false;
+            emulation.wrap = true;
+            self.attrs = Default::default();
+            self.clear_mode(MODE_APPLICATION_CURSOR | MODE_APPLICATION_KEYPAD | MODE_HIDE_CURSOR | MODE_NEWLINE);
+            let old = self.grid().pos();
+            let rows = self.grid().size().rows;
+            self.grid_mut().set_origin_mode(false);
+            self.grid_mut().set_scroll_region(0, rows.saturating_sub(1));
+            self.grid_mut().set_pos(old);
+        }
     }
 
     // ESC g
@@ -1203,7 +1322,11 @@ impl Screen {
         match mode {
             0 => self.grid_mut().erase_all_forward(attrs),
             1 => self.grid_mut().erase_all_backward(attrs),
-            2 => self.grid_mut().erase_all(attrs),
+            2 => {
+                self.grid_mut().erase_all(attrs);
+                self.sixel_images.clear();
+                self.graphics_generation = self.graphics_generation.wrapping_add(1);
+            }
             n => {
                 log::debug!("unhandled ED mode: {n}");
             }
@@ -1273,6 +1396,7 @@ impl Screen {
     fn sm(&mut self, params: &vte::Params) {
         for param in params {
             match param {
+                &[4] if self.emulation.is_some() => self.emulation.as_mut().unwrap().insert = true,
                 &[20] => self.set_mode(MODE_NEWLINE),
                 _ => log::debug!("unhandled SM mode: {param:?}"),
             }
@@ -1285,9 +1409,12 @@ impl Screen {
             match param {
                 &[1] => self.set_mode(MODE_APPLICATION_CURSOR),
                 &[6] => self.grid_mut().set_origin_mode(true),
+                &[7] if self.emulation.is_some() => self.emulation.as_mut().unwrap().wrap = true,
                 &[9] => self.set_mouse_mode(MouseProtocolMode::Press),
                 &[25] => self.clear_mode(MODE_HIDE_CURSOR),
                 &[47] => self.enter_alternate_grid(),
+                &[1047] if self.emulation.is_some() => self.enter_alternate_grid(),
+                &[1048] if self.emulation.is_some() => self.decsc(),
                 &[1000] => {
                     self.set_mouse_mode(MouseProtocolMode::PressRelease);
                 }
@@ -1330,6 +1457,7 @@ impl Screen {
     fn rm(&mut self, params: &vte::Params) {
         for param in params {
             match param {
+                &[4] if self.emulation.is_some() => self.emulation.as_mut().unwrap().insert = false,
                 &[20] => self.clear_mode(MODE_NEWLINE),
                 _ => log::debug!("unhandled RM mode: {param:?}"),
             }
@@ -1342,11 +1470,17 @@ impl Screen {
             match param {
                 &[1] => self.clear_mode(MODE_APPLICATION_CURSOR),
                 &[6] => self.grid_mut().set_origin_mode(false),
+                &[7] if self.emulation.is_some() => self.emulation.as_mut().unwrap().wrap = false,
                 &[9] => self.clear_mouse_mode(MouseProtocolMode::Press),
                 &[25] => self.set_mode(MODE_HIDE_CURSOR),
                 &[47] => {
                     self.exit_alternate_grid();
                 }
+                &[1047] if self.emulation.is_some() => {
+                    self.alternate_grid.clear();
+                    self.exit_alternate_grid();
+                }
+                &[1048] if self.emulation.is_some() => self.decrc(),
                 &[1000] => {
                     self.clear_mouse_mode(MouseProtocolMode::PressRelease);
                 }
@@ -1587,6 +1721,7 @@ impl vte::Perform for Screen {
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
             self.errors = self.errors.saturating_add(1);
         }
+        let c = self.emulation.as_mut().map_or(c, |emulation| emulation.charset.translate(c));
         self.text(c);
     }
 
@@ -1599,9 +1734,11 @@ impl vte::Perform for Screen {
             11 => self.vt(),
             12 => self.ff(),
             13 => self.cr(),
-            // we don't implement shift in/out alternate character sets, but
-            // it shouldn't count as an "error"
-            14 | 15 => {}
+            14 | 15 => {
+                if let Some(emulation) = &mut self.emulation {
+                    emulation.charset.active = usize::from(b == 14);
+                }
+            }
             _ => {
                 self.errors = self.errors.saturating_add(1);
                 log::debug!("unhandled control character: {b}");
@@ -1610,6 +1747,36 @@ impl vte::Perform for Screen {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, b: u8) {
+        if let Some(emulation) = &mut self.emulation {
+            match (intermediates, b) {
+                ([b'#'], b'3'..=b'6') => {
+                    let rendition = match b {
+                        b'3' => crate::LineRendition::DoubleHeightTop,
+                        b'4' => crate::LineRendition::DoubleHeightBottom,
+                        b'6' => crate::LineRendition::DoubleWidth,
+                        _ => crate::LineRendition::Normal,
+                    };
+                    self.grid_mut().set_line_rendition(rendition);
+                    return;
+                }
+                ([slot @ (b'(' | b')' | b'*' | b'+')], _) => {
+                    emulation.charset.designate(usize::from(*slot - b'('), b);
+                    return;
+                }
+                ([], b'N' | b'O') => {
+                    emulation.charset.single = Some(if b == b'N' { 2 } else { 3 });
+                    return;
+                }
+                ([], b'n' | b'o') => {
+                    emulation.charset.active = if b == b'n' { 2 } else { 3 };
+                    return;
+                }
+                ([], b'D') => { self.grid_mut().row_inc_scroll(1); return; }
+                ([], b'E') => { self.cr(); self.grid_mut().row_inc_scroll(1); return; }
+                ([], b'H') => { self.set_tab(true); return; }
+                _ => {}
+            }
+        }
         intermediates.first().map_or_else(
             || match b {
                 b'7' => self.decsc(),
@@ -1643,8 +1810,11 @@ impl vte::Perform for Screen {
                 'B' => self.cud(canonicalize_params_1(params, 1)),
                 'C' => self.cuf(canonicalize_params_1(params, 1)),
                 'D' => self.cub(canonicalize_params_1(params, 1)),
+                'E' if self.emulation.is_some() => { self.cud(canonicalize_params_1(params, 1)); self.cr(); }
+                'F' if self.emulation.is_some() => { self.cuu(canonicalize_params_1(params, 1)); self.cr(); }
                 'G' => self.cha(canonicalize_params_1(params, 1)),
-                'H' => self.cup(canonicalize_params_2(params, 1, 1)),
+                'H' | 'f' => self.cup(canonicalize_params_2(params, 1, 1)),
+                'I' if self.emulation.is_some() => self.move_tabs(canonicalize_params_1(params, 1), false),
                 'J' => self.ed(canonicalize_params_1(params, 0)),
                 'K' => self.el(canonicalize_params_1(params, 0)),
                 'L' => self.il(canonicalize_params_1(params, 1)),
@@ -1653,7 +1823,13 @@ impl vte::Perform for Screen {
                 'S' => self.su(canonicalize_params_1(params, 1)),
                 'T' => self.sd(canonicalize_params_1(params, 1)),
                 'X' => self.ech(canonicalize_params_1(params, 1)),
+                'Z' if self.emulation.is_some() => self.move_tabs(canonicalize_params_1(params, 1), true),
                 'd' => self.vpa(canonicalize_params_1(params, 1)),
+                'g' if self.emulation.is_some() => match canonicalize_params_1(params, 0) {
+                    0 => self.set_tab(false),
+                    3 => self.emulation.as_mut().unwrap().clear_tabs(),
+                    _ => {}
+                },
                 'h' => self.sm(params),
                 'l' => self.rm(params),
                 'm' => self.sgr(params),
@@ -1661,6 +1837,8 @@ impl vte::Perform for Screen {
                     params,
                     self.grid().size(),
                 )),
+                's' if self.emulation.is_some() => self.save_cursor(),
+                'u' if self.emulation.is_some() => self.restore_cursor(),
                 _ => {
                     if log::log_enabled!(log::Level::Debug) {
                         log::debug!(
@@ -1686,6 +1864,7 @@ impl vte::Perform for Screen {
                     }
                 }
             },
+            Some(b'!') if c == 'p' && self.emulation.is_some() => self.soft_reset(),
             Some(i) => {
                 if log::log_enabled!(log::Level::Debug) {
                     log::debug!(
@@ -1719,9 +1898,24 @@ impl vte::Perform for Screen {
         &mut self,
         params: &vte::Params,
         intermediates: &[u8],
-        _ignore: bool,
+        ignore: bool,
         action: char,
     ) {
+        if self.emulation.is_some() && !ignore && action == 'q' && intermediates.is_empty()
+            && self.sixel_images.len() < 2
+        {
+            let mut params = params.iter();
+            let macro_number = params.next().and_then(|p| p.first().copied()).unwrap_or_default();
+            let transparent = params.next().and_then(|p| p.first().copied()) == Some(1);
+            let aspect = match macro_number {
+                2 => (5, 1),
+                3 | 4 => (3, 1),
+                0 | 1 | 5 | 6 => (2, 1),
+                _ => (1, 1),
+            };
+            self.sixel = Some(crate::sixel::Dcs { data: Vec::new(), transparent, aspect });
+            return;
+        }
         if log::log_enabled!(log::Level::Debug) {
             intermediates.first().map_or_else(
                 || {
@@ -1740,6 +1934,36 @@ impl vte::Perform for Screen {
                     );
                 },
             );
+        }
+    }
+
+    fn put(&mut self, byte: u8) {
+        if let Some(sixel) = &mut self.sixel {
+            if sixel.data.len() < crate::sixel::MAX_COMMAND_BYTES {
+                sixel.data.push(byte);
+            } else {
+                self.sixel = None;
+            }
+        }
+    }
+
+    fn unhook(&mut self) {
+        if let Some(sixel) = self.sixel.take() {
+            let pos = self.grid().report_pos();
+            let visible = self.grid().pos().row;
+            let row = self.first_retained_row() + self.history_len() as u64 + u64::from(visible);
+            let color = |color, fallback| match color {
+                crate::Color::Rgb(r, g, b) => [r, g, b, 255],
+                _ => fallback,
+            };
+            let bg = color(self.attrs.bgcolor, [30, 30, 30, 255]);
+            let fg = color(self.attrs.fgcolor, [229, 229, 229, 255]);
+            if let Some(image) = crate::sixel::decode(&sixel, row, pos.col, bg, fg) {
+                let rows = image.size[1].div_ceil(usize::from(self.cell_pixel_height));
+                self.sixel_images.push(image);
+                self.cr();
+                self.grid_mut().row_inc_scroll(u16::try_from(rows).unwrap_or(u16::MAX));
+            }
         }
     }
 }

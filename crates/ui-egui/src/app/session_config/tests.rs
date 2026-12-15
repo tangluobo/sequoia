@@ -8,9 +8,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> anyhow::Result<Self> {
+        Self::for_kind("LOCAL_TERMINAL")
+    }
+
+    fn for_kind(kind: &str) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("connections.json");
-        let mut connection = Connection::new("LOCAL_TERMINAL");
+        let mut connection = Connection::new(kind);
         connection.set("terminalType", "cmd");
         connection.name = "终端设置验收".into();
         connection.set("future", serde_json::json!({"nested":[1,2,3]}));
@@ -55,6 +59,62 @@ impl Fixture {
     fn id(&self) -> String {
         self.app.tabs[0].id.clone()
     }
+}
+
+#[test]
+fn ssh_session_settings_save_a_custom_palette_and_live_paste_setting() -> anyhow::Result<()> {
+    let mut f = Fixture::for_kind("SSH")?;
+    f.app.open_session_config(&f.id());
+    let bridge = Bridge::new(&f.ctx);
+    bridge.frame(&f.ctx, vec![], |ctx| f.app.session_config_dialog(ctx));
+    for label in [
+        "配色与光标",
+        "使用全局配色与光标",
+        "深蓝",
+        "键盘与粘贴",
+        "粘贴多行前确认",
+        "自动登录",
+        "启用自动登录",
+        "添加步骤",
+    ] {
+        bridge.click(&f.ctx, bridge.text(label)?, |ctx| {
+            f.app.session_config_dialog(ctx)
+        });
+    }
+    let logon = &mut f
+        .app
+        .session_config
+        .as_mut()
+        .unwrap()
+        .ssh
+        .as_mut()
+        .unwrap()
+        .logon;
+    logon.steps[0].expect = "Fixture:".into();
+    logon.steps[0].send = "fixture-ui-reply".into();
+    logon.steps[0].hidden = true;
+    bridge.click(&f.ctx, bridge.text("确定")?, |ctx| {
+        f.app.session_config_dialog(ctx)
+    });
+    assert!(f.app.session_config.is_none());
+    let saved = Store::load(&f.path)?;
+    let connection = &saved.connections[0];
+    let appearance = Appearance::session_override(connection).unwrap();
+    assert_eq!(appearance.palette.background, [18, 30, 49]);
+    assert!(Options::from_connection(connection).confirm_multiline_paste);
+    assert!(logon::Logon::from_connection(connection).enabled);
+    assert!(connection.redacted().options[logon::KEY].is_null());
+    assert!(!String::from_utf8_lossy(&std::fs::read(&f.path)?).contains("fixture-ui-reply"));
+    assert_eq!(
+        connection.options["future"],
+        serde_json::json!({"nested":[1,2,3]})
+    );
+    let Panel::Terminal { view, .. } = &f.app.tabs[0].panel else {
+        unreachable!()
+    };
+    assert_eq!(*view.appearance(), appearance);
+    assert!(view.ssh_options.as_ref().unwrap().confirm_multiline_paste);
+    Ok(())
 }
 fn history(tab: &mut Tab, lines: usize) {
     if let Panel::Terminal { parser, .. } = &mut tab.panel {

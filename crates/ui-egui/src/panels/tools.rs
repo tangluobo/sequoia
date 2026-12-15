@@ -20,6 +20,9 @@ pub(super) fn tool_panel(
     icons: &mut crate::icons::Icons,
     catalog: &[tomato_core::Connection],
 ) -> Option<Intent> {
+    if let Some(recording) = &mut tool.screen_recording {
+        return super::screen_recording::render(ui, recording, busy);
+    }
     if tool.kind == "game_dungeons" {
         return super::game_dungeons::render(
             ui,

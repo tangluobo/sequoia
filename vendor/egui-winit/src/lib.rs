@@ -486,6 +486,10 @@ impl State {
                 };
 
                 self.egui_input.focused = focused;
+                #[cfg(target_os = "windows")]
+                if focused {
+                    self.ime_rect_px = None;
+                }
                 if !focused {
                     // Avoid sticky modifiers when focus is lost (egui clears its own copy too).
                     self.modifiers = egui::Modifiers::default();
@@ -763,10 +767,14 @@ impl State {
         // }
 
         match ime {
-            // [`winit::event::Ime::Enabled`] means different things in X11 and
-            // Wayland, but it doesn't matter to us.
-            // See <https://github.com/rust-windowing/winit/issues/2498>
-            winit::event::Ime::Enabled | winit::event::Ime::Disabled => {}
+            winit::event::Ime::Enabled => {
+                // On Windows this marks the start of a new composition.
+                #[cfg(target_os = "windows")]
+                {
+                    self.ime_rect_px = None;
+                }
+            }
+            winit::event::Ime::Disabled => {}
             winit::event::Ime::Preedit(text, active_range_bytes) => {
                 let active_range_chars = match *active_range_bytes {
                     Some((start_bytes, end_bytes)) => {
@@ -1010,7 +1018,7 @@ impl State {
             state,
 
             location: _, // e.g. is it on the numpad?
-            repeat: _,   // egui will figure this out for us
+            repeat,
             ..
         } = event;
 
@@ -1051,7 +1059,7 @@ impl State {
                         key: active_key,
                         physical_key,
                         pressed,
-                        repeat: false,
+                        repeat: *repeat,
                         modifiers: self.modifiers,
                     });
                 }
@@ -1076,7 +1084,7 @@ impl State {
                 key: active_key,
                 physical_key,
                 pressed,
-                repeat: false, // egui will fill this in for us!
+                repeat: *repeat,
                 modifiers: self.modifiers,
             });
         }
@@ -1190,6 +1198,7 @@ impl State {
 
                 window.set_ime_allowed(false);
                 window.set_ime_allowed(true);
+                self.ime_rect_px = None;
             }
 
             if ime.purpose != self.old_ime_purpose {
@@ -1199,7 +1208,10 @@ impl State {
 
             let pixels_per_point = pixels_per_point(&self.egui_ctx, window);
             let ime_rect_px = pixels_per_point * ime.rect;
-            if self.ime_rect_px != Some(ime_rect_px) || self.egui_ctx.input(|i| !i.events.is_empty()) {
+            // Winit updates both native IME windows on Windows. Refreshing an
+            // unchanged area for every preedit event can make the popup flicker.
+            let refresh_on_input = !cfg!(target_os = "windows") && self.egui_ctx.input(|i| !i.events.is_empty());
+            if self.ime_rect_px != Some(ime_rect_px) || refresh_on_input {
                 self.ime_rect_px = Some(ime_rect_px);
                 profiling::scope!("set_ime_cursor_area");
                 window.set_ime_cursor_area(
@@ -2278,7 +2290,10 @@ pub fn apply_viewport_builder_to_window(egui_ctx: &egui::Context, window: &Windo
 
         let pixels_per_point = pixels_per_point(egui_ctx, window);
 
+        // On Windows winit has already expanded a fullscreen window to the
+        // monitor. Reapplying its windowed size would shrink that surface.
         if let Some(size) = builder.inner_size
+            && (!cfg!(target_os = "windows") || window.fullscreen().is_none())
             && window
                 .request_inner_size(PhysicalSize::new(pixels_per_point * size.x, pixels_per_point * size.y))
                 .is_some()

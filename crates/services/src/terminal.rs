@@ -1,13 +1,16 @@
 //! Terminal transport adapter: local PTY and native SSH share one UI contract.
 mod desktop;
+pub mod key_action;
 mod local;
 pub mod local_ports;
 pub mod ssh;
+mod tn3270;
 use anyhow::Result;
 pub use desktop::launch_desktop;
 use tomato_core::Connection;
 
 pub const DEFAULT_SIZE: (u16, u16) = (32, 120);
+pub const TN3270_SIZE: (u16, u16) = tn3270::SIZE;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
@@ -28,6 +31,7 @@ pub struct Terminal {
 enum Backend {
     Local(local::LocalTerminal),
     Ssh(ssh::RemoteTerminal),
+    Tn3270(tn3270::Session),
     Files(crate::files::session::FileSession),
 }
 impl Terminal {
@@ -37,6 +41,7 @@ impl Terminal {
         match self.backend {
             Backend::Files(mut session) => session.stop().await,
             Backend::Ssh(mut session) => session.stop().await,
+            Backend::Tn3270(mut session) => session.stop().await,
             Backend::Local(session) => {
                 let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
             }
@@ -72,6 +77,8 @@ impl Terminal {
                 tomato_core::Store::default_path().with_file_name("known_hosts"),
                 size,
             )?)
+        } else if connection.kind() == "TN3270" {
+            Backend::Tn3270(tn3270::Session::start(connection, runtime)?)
         } else if matches!(
             connection.kind(),
             "LOCAL_DIRECTORY" | "FTP" | "S3" | "ALIYUN_OSS"
@@ -99,6 +106,7 @@ impl Terminal {
         match &self.backend {
             Backend::Local(t) => t.on_output(callback),
             Backend::Ssh(t) => t.on_output(callback),
+            Backend::Tn3270(t) => t.on_output(callback),
             Backend::Files(t) => t.on_output(callback),
         }
     }
@@ -106,13 +114,27 @@ impl Terminal {
         match &mut self.backend {
             Backend::Local(t) => t.output.try_recv().ok(),
             Backend::Ssh(t) => t.output.try_recv().ok(),
+            Backend::Tn3270(t) => t.try_read(),
             Backend::Files(_) => None,
         }
     }
     pub fn write(&self, text: &str) -> Result<()> {
+        self.write_bytes(text.as_bytes())
+    }
+    pub fn logon_pending(&self) -> bool {
+        matches!(&self.backend, Backend::Ssh(terminal) if terminal.logon_pending())
+    }
+    pub fn cancel_logon(&self) -> Result<()> {
+        if let Backend::Ssh(terminal) = &self.backend {
+            terminal.cancel_logon()?;
+        }
+        Ok(())
+    }
+    pub fn write_bytes(&self, bytes: &[u8]) -> Result<()> {
         match &self.backend {
-            Backend::Local(t) => t.write(text),
-            Backend::Ssh(t) => t.write(text),
+            Backend::Local(t) => t.write(std::str::from_utf8(bytes)?),
+            Backend::Ssh(t) => t.write_bytes(bytes),
+            Backend::Tn3270(t) => t.write(bytes),
             Backend::Files(_) => anyhow::bail!("文件浏览器没有终端输入"),
         }
     }
@@ -120,13 +142,14 @@ impl Terminal {
         match &self.backend {
             Backend::Local(t) => t.resize(rows, cols),
             Backend::Ssh(t) => t.resize(rows, cols),
-            Backend::Files(_) => Ok(()),
+            Backend::Files(_) | Backend::Tn3270(_) => Ok(()),
         }
     }
     pub fn status(&mut self) -> Status {
         match &mut self.backend {
             Backend::Local(t) => t.status(),
             Backend::Ssh(t) => t.status(),
+            Backend::Tn3270(t) => t.status(),
             Backend::Files(t) => t.status(),
         }
     }

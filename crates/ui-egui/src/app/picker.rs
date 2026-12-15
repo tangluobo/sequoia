@@ -168,7 +168,10 @@ impl TomatoApp {
                                             if kind == "TOOL" {
                                                 config.options.remove("host");
                                                 config.options.remove("port");
-                                                if profile.as_deref() == Some("music_downloader") {
+                                                if matches!(
+                                                    profile.as_deref(),
+                                                    Some("music_downloader" | "screen_recording")
+                                                ) {
                                                     config.name = label.clone();
                                                 }
                                             } else {

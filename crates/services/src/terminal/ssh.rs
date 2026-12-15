@@ -2,6 +2,8 @@
 mod auth;
 mod connect;
 pub mod forwarding;
+mod idle;
+mod logon;
 pub(crate) mod publish;
 pub mod tools;
 pub mod tunnel;
@@ -11,7 +13,10 @@ use anyhow::{Context, Result, bail, ensure};
 use russh::{ChannelMsg, client, keys};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -23,6 +28,7 @@ enum Input {
     Answers(Vec<String>),
     Transfer(zmodem::Choice),
     PrepareUpload,
+    CancelLogon,
 }
 pub struct RemoteTerminal {
     input: mpsc::Sender<Input>,
@@ -35,6 +41,7 @@ pub struct RemoteTerminal {
     replies: mpsc::Receiver<tools::Reply>,
     next_request: u64,
     transfer: zmodem::Shared,
+    logon_pending: Arc<AtomicBool>,
 }
 impl RemoteTerminal {
     pub(super) async fn stop(&mut self) {
@@ -89,6 +96,8 @@ impl RemoteTerminal {
         let (reply_send, replies) = mpsc::channel(8);
         let transfer = Arc::new(Mutex::new(zmodem::TransferState::Idle));
         let transfer_task = transfer.clone();
+        let logon_pending = Arc::new(AtomicBool::new(false));
+        let logon_task = logon_pending.clone();
         let state = Arc::new(Mutex::new(Status::Connecting));
         let notifier: Notifier = Arc::new(Mutex::new(None));
         let events = Events {
@@ -108,9 +117,11 @@ impl RemoteTerminal {
                     replies: reply_send,
                     transfer: transfer_task.clone(),
                     shell,
+                    logon_pending: logon_task.clone(),
                 },
             )
             .await;
+            logon_task.store(false, Ordering::Release);
             if let Ok(mut transfer) = transfer_task.lock()
                 && let Some(upload) = transfer.upload()
             {
@@ -137,7 +148,16 @@ impl RemoteTerminal {
             replies,
             next_request: 0,
             transfer,
+            logon_pending,
         })
+    }
+    pub fn logon_pending(&self) -> bool {
+        self.logon_pending.load(Ordering::Acquire)
+    }
+    pub(super) fn cancel_logon(&self) -> Result<()> {
+        self.input
+            .try_send(Input::CancelLogon)
+            .map_err(|_| anyhow::anyhow!("SSH 输入队列已满或会话已关闭"))
     }
     pub fn request(&mut self, operation: tools::Operation) -> Result<u64> {
         ensure!(self.status() == Status::Ready, "SSH 尚未连接");
@@ -194,13 +214,16 @@ impl RemoteTerminal {
             .unwrap_or_else(|_| Status::Failed("SSH 状态锁失效".into()))
     }
     pub fn write(&self, text: &str) -> Result<()> {
+        self.write_bytes(text.as_bytes())
+    }
+    pub(super) fn write_bytes(&self, data: &[u8]) -> Result<()> {
         ensure!(self.status() == Status::Ready, "SSH 尚未连接");
         ensure!(
-            text.len() <= 1024 * 1024,
+            data.len() <= 1024 * 1024,
             "单次终端输入最多 1 MiB，请分批粘贴"
         );
         self.input
-            .try_send(Input::Data(text.as_bytes().to_vec()))
+            .try_send(Input::Data(data.to_vec()))
             .map_err(|_| anyhow::anyhow!("SSH 输入队列已满或会话已关闭"))?;
         Ok(())
     }
@@ -328,23 +351,29 @@ async fn run(
     events: &Events,
     mut tools: ToolIo,
 ) -> Result<()> {
+    let options = tomato_core::ssh_terminal::Options::from_connection(&connection);
+    let fixed_size = options.terminal_type.fixed_size();
     let connect::Connected {
         session,
         _parents,
         _socket_guard,
     } = connect::authenticated(&connection, known_hosts, input, events).await?;
-    let mut transfer = zmodem::Bridge::new(tools.transfer.clone(), output);
+    let mut logon = logon::Progress::new(
+        tomato_core::ssh_terminal::logon::Logon::from_connection(&connection),
+        tools.shell && connection.kind() == "SSH",
+    )?;
+    let mut transfer = zmodem::Bridge::new(tools.transfer.clone(), output.clone());
     let mut channel = if !tools.shell {
         None
     } else {
         Some(timed(session.channel_open_session()).await?)
     };
     if let Some(channel) = &mut channel {
-        let (rows, cols) = *size.borrow_and_update();
+        let (rows, cols) = fixed_size.unwrap_or(*size.borrow_and_update());
         channel
             .request_pty(
                 true,
-                "xterm-256color",
+                options.terminal_type.name(),
                 u32::from(cols),
                 u32::from(rows),
                 0,
@@ -352,12 +381,26 @@ async fn run(
                 // Match TerminalView's Backspace byte. Without VERASE, the
                 // server's default (often DEL) leaves ^H in canonical reads
                 // even when Readline at the shell prompt accepts it.
-                &[(russh::Pty::VERASE, 8)],
+                &[(russh::Pty::VERASE, u32::from(options.backspace.byte()))],
             )
             .await?;
-        acknowledge(channel, "终端尺寸协商", events, &mut transfer).await?;
+        acknowledge(channel, "终端尺寸协商", events, &mut transfer, None).await?;
         channel.request_shell(true).await?;
-        acknowledge(channel, "Shell 启动", events, &mut transfer).await?;
+        acknowledge(
+            channel,
+            "Shell 启动",
+            events,
+            &mut transfer,
+            Some(&mut logon),
+        )
+        .await?;
+        logon.start();
+        if !transfer.active()
+            && !transfer.has_prefix()
+            && let Some(reply) = logon.reply()
+        {
+            channel.data(reply.as_slice()).await?;
+        }
     }
     let contexts = Arc::new(tools::Contexts {
         session: Arc::new(session),
@@ -372,6 +415,10 @@ async fn run(
     edit_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut health_timer = tokio::time::interval(Duration::from_secs(5));
     health_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut idle = idle::Timer::new(&options.anti_idle, channel.is_some())?;
+    tools
+        .logon_pending
+        .store(logon.pending(), Ordering::Release);
     events.set(Status::Ready);
     loop {
         tokio::select! {
@@ -386,17 +433,74 @@ async fn run(
             _=edit_timer.tick(),if contexts.editors.active() && jobs.len()<4=>{let contexts=contexts.clone();let sender=tools.replies.clone();let notifier=events.notifier.clone();jobs.spawn(async move {let result=contexts.sync_edits().await;let result=match result{Ok(None)=>return,Ok(Some(text))=>Ok(tools::Output::Done(text)),Err(error)=>Err(error)};tools::reply(&sender,0,result).await;if let Some(callback)=notifier.lock().ok().and_then(|n|n.clone()){callback();}});},
             _=tokio::time::sleep(Duration::from_millis(50)),if transfer.has_prefix()=>{transfer.flush_text(events).await?;},
             _=transfer_timer.tick(),if transfer.active()=>{if let Some(channel)=&channel && let Err(error)=transfer.tick(channel,events).await {transfer.cancel(channel,Some(format!("{error:#}")),events).await;}},
+            _=idle.wait()=>{
+                if let Some(data)=idle.tick()
+                    && let Some(channel)=&channel
+                    && !logon.pending()
+                    && !transfer.active() && !transfer.has_prefix()
+                {
+                    channel.data(data).await?;
+                }
+            },
+            _=logon.timed_out()=>{
+                logon.cancel();
+                let _ = output.try_send("\r\n[SSH] 自动登录等待超时。\r\n".as_bytes().to_vec());
+            },
             message=input.recv()=>match message {
-                Some(Input::PrepareUpload)=>transfer.prepare_upload(events).await?,
+                Some(Input::PrepareUpload)=>{
+                    logon.cancel();
+                    transfer.prepare_upload(events).await?;
+                },
                 Some(Input::Transfer(choice))=>if let Some(channel)=&channel && let Err(error)=transfer.choice(choice,channel,events).await {transfer.cancel(channel,Some(format!("{error:#}")),events).await;},
-                Some(Input::Data(data))=>if let Some(channel)=&channel {if transfer.active(){if data.contains(&3){transfer.cancel(channel,None,events).await;channel.data(&[3][..]).await?;}}else{transfer.flush_text(events).await?;channel.data(data.as_slice()).await?;}},
+                Some(Input::Data(data))=>if let Some(channel)=&channel {
+                    idle.activity();
+                    let interrupt = data.contains(&3);
+                    if interrupt {
+                        logon.cancel();
+                    }
+                    if transfer.active() {
+                        if interrupt {
+                            transfer.cancel(channel,None,events).await;
+                            channel.data(&[3][..]).await?;
+                        }
+                    } else {
+                        transfer.flush_text(events).await?;
+                        channel.data(data.as_slice()).await?;
+                    }
+                },
+                Some(Input::CancelLogon)=>logon.cancel(),
                 Some(Input::Answers(_))=>{},None=>break},
-            changed=size.changed()=>{if changed.is_err(){break;}let(rows,cols)=*size.borrow_and_update();if let Some(channel)=&channel {channel.window_change(u32::from(cols),u32::from(rows),0,0).await?;}},
+            changed=size.changed()=>{
+                if changed.is_err(){break;}
+                let (rows,cols)=*size.borrow_and_update();
+                if fixed_size.is_none() && let Some(channel)=&channel {
+                    channel.window_change(u32::from(cols),u32::from(rows),0,0).await?;
+                }
+            },
             message=async {match &mut channel {Some(channel)=>channel.wait().await,None=>std::future::pending().await}}=>match message {
-                Some(ChannelMsg::Data{data}|ChannelMsg::ExtendedData{data,..})=>{if let Some(channel)=&channel && let Err(error)=transfer.feed(&data,channel,events).await {transfer.cancel(channel,Some(format!("{error:#}")),events).await;}},
+                Some(ChannelMsg::Data{data}|ChannelMsg::ExtendedData{data,..})=>{
+                    idle.activity();
+                    if let Some(channel)=&channel {
+                        let was_text = !transfer.active() && !transfer.has_prefix();
+                        if let Err(error)=transfer.feed(&data,channel,events).await {
+                            transfer.cancel(channel,Some(format!("{error:#}")),events).await;
+                        }
+                        if transfer.active() {
+                            logon.cancel();
+                        } else if was_text && !transfer.has_prefix() {
+                            logon.observe(&data);
+                            if let Some(reply)=logon.reply() {
+                                channel.data(reply.as_slice()).await?;
+                            }
+                        }
+                    }
+                },
                 Some(ChannelMsg::Close)|None=>break,
                 Some(ChannelMsg::ExitStatus{exit_status}) if exit_status!=0=>bail!("SSH shell 已退出，状态码 {exit_status}"),_=>{}
             }
+        }
+        if tools.logon_pending.swap(logon.pending(), Ordering::AcqRel) != logon.pending() {
+            events.wake();
         }
     }
     let _ = contexts
@@ -410,6 +514,7 @@ struct ToolIo {
     replies: mpsc::Sender<tools::Reply>,
     transfer: zmodem::Shared,
     shell: bool,
+    logon_pending: Arc<AtomicBool>,
 }
 
 async fn timed<T>(
@@ -425,6 +530,7 @@ async fn acknowledge(
     operation: &str,
     events: &Events,
     transfer: &mut zmodem::Bridge,
+    mut logon: Option<&mut logon::Progress>,
 ) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -433,7 +539,15 @@ async fn acknowledge(
                 Some(ChannelMsg::Failure) => bail!("SSH 服务端拒绝{operation}"),
                 Some(ChannelMsg::Close) | None => bail!("SSH 在{operation}时关闭了通道"),
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    let was_text = !transfer.active() && !transfer.has_prefix();
                     transfer.feed(&data, channel, events).await?;
+                    if was_text
+                        && !transfer.active()
+                        && !transfer.has_prefix()
+                        && let Some(logon) = logon.as_deref_mut()
+                    {
+                        logon.observe(&data);
+                    }
                 }
                 _ => {}
             }

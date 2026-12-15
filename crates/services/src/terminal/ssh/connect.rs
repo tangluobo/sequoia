@@ -1,5 +1,22 @@
 use super::*;
 use std::collections::HashSet;
+use tomato_core::ssh_terminal::{AntiIdle, Options};
+
+fn client_config(connection: &Connection) -> Arc<client::Config> {
+    let (keepalive_interval, keepalive_max) = match Options::from_connection(connection).anti_idle {
+        AntiIdle::Protocol {
+            seconds,
+            max_missed,
+        } => (Some(Duration::from_secs(seconds.into())), max_missed),
+        AntiIdle::Off | AntiIdle::Text { .. } => (None, 3),
+    };
+    Arc::new(client::Config {
+        keepalive_interval,
+        keepalive_max,
+        ..Default::default()
+    })
+}
+
 pub(super) struct Connected {
     pub session: client::Handle<Client>,
     pub _parents: Vec<client::Handle<Client>>,
@@ -56,11 +73,6 @@ pub(super) async fn authenticated_forward(
         }
     }
     chain.reverse();
-    let config = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(10)),
-        keepalive_max: 3,
-        ..Default::default()
-    });
     let first = chain.first().context("缺少 SSH 连接")?;
     let host = first.text("host").to_string();
     let port = u16::try_from(first.number("port"))?;
@@ -71,7 +83,7 @@ pub(super) async fn authenticated_forward(
         let guard = SocketGuard(socket.try_clone()?);
         let socket = tokio::net::TcpStream::from_std(socket)?;
         let session = client::connect_stream(
-            config.clone(),
+            client_config(first),
             socket,
             Client {
                 host,
@@ -101,7 +113,7 @@ pub(super) async fn authenticated_forward(
         let mut target = tokio::time::timeout(
             Duration::from_secs(30),
             client::connect_stream(
-                config.clone(),
+                client_config(next),
                 channel.into_stream(),
                 Client {
                     host,
@@ -126,4 +138,42 @@ pub(super) async fn authenticated_forward(
         _parents: parents,
         _socket_guard: guard,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_heartbeat_uses_the_session_values_and_text_mode_has_no_noop_timer() {
+        let mut connection = Connection::new("SSH");
+        assert_eq!(
+            client_config(&connection).keepalive_interval,
+            Some(Duration::from_secs(10))
+        );
+        let mut options = Options {
+            anti_idle: AntiIdle::Protocol {
+                seconds: 42,
+                max_missed: 5,
+            },
+            ..Default::default()
+        };
+        connection.set(
+            tomato_core::ssh_terminal::OPTIONS_KEY,
+            serde_json::json!(options),
+        );
+        let config = client_config(&connection);
+        assert_eq!(config.keepalive_interval, Some(Duration::from_secs(42)));
+        assert_eq!(config.keepalive_max, 5);
+        options.anti_idle = AntiIdle::Text {
+            seconds: 20,
+            idle_only: true,
+            sequence: r"\e".into(),
+        };
+        connection.set(
+            tomato_core::ssh_terminal::OPTIONS_KEY,
+            serde_json::json!(options),
+        );
+        assert_eq!(client_config(&connection).keepalive_interval, None);
+    }
 }

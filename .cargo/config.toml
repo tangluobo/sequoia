@@ -1,3 +1,8 @@
 [alias]
 xtask = "run --package xtask --"
 
+[target.'cfg(target_os = "macos")']
+# The capture adapter checks availability at runtime. Older macOS releases
+# must be able to launch Tomato without ScreenCaptureKit installed.
+rustflags = ["-C", "link-arg=-Wl,-weak_framework,ScreenCaptureKit"]
+

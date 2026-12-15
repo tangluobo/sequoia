@@ -22,6 +22,7 @@ pub mod network;
 pub mod queries;
 pub mod redis_data;
 pub mod remote_desktop;
+pub mod screen_recording;
 pub mod servers;
 pub mod terminal;
 pub mod tools;

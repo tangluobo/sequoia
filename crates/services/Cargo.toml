@@ -78,6 +78,7 @@ zip = { version = "3", default-features = false, features = ["deflate"] }
 kafka-protocol = "0.17"
 bytes = "1"
 openh264 = "=0.9.8"
+mp4 = "=0.14.0"
 h264-reader = "=0.8.0"
 bytemuck = "1"
 http-body-util = "0.1"
@@ -118,6 +119,9 @@ tempfile = "3"
 windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
 tomato-native-drag = { path = "../native-drag" }
 clipboard-win = { version = "5", features = ["std"] }
+
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+pinray = "=0.2.9"
 
 [target.'cfg(not(windows))'.dependencies]
 clipboard-rs = { version = "=0.3.5", default-features = false, features = ["wayland"] }

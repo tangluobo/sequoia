@@ -25,6 +25,9 @@ pub(super) async fn authenticate(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
     let mut key_error = None;
+    let mut logon = super::logon::Challenge::new(
+        tomato_core::ssh_terminal::logon::Logon::from_connection(connection),
+    );
     if !authenticated
         && connection.flag("useKey")
         && let Some(paths) = connection
@@ -82,22 +85,8 @@ pub(super) async fn authenticate(
         }
     }
     if !authenticated {
-        if use_password && !partial && password.is_empty() {
-            password = events
-                .ask(
-                    "SSH 密码".into(),
-                    vec![Prompt {
-                        label: "密码".into(),
-                        echo: false,
-                    }],
-                    input,
-                )
-                .await?
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-        }
-        if use_password && !partial {
+        if use_password && !partial && !logon.enabled {
+            ask_for_password(&mut password, events, input).await?;
             let result = timed(session.authenticate_password(user, &password)).await?;
             authenticated = result.success();
             partial = matches!(
@@ -118,7 +107,12 @@ pub(super) async fn authenticate(
                         authenticated = true;
                         break;
                     }
-                    client::KeyboardInteractiveAuthResponse::Failure { .. } => break,
+                    client::KeyboardInteractiveAuthResponse::Failure {
+                        partial_success, ..
+                    } => {
+                        partial |= partial_success;
+                        break;
+                    }
                     client::KeyboardInteractiveAuthResponse::InfoRequest {
                         name,
                         instructions,
@@ -126,6 +120,10 @@ pub(super) async fn authenticate(
                     } => {
                         let answers = if prompts.is_empty() {
                             Vec::new()
+                        } else if let Some(answers) =
+                            logon.answer(prompts.iter().map(|prompt| prompt.prompt.as_str()))
+                        {
+                            answers
                         } else if use_password
                             && !partial
                             && !password.is_empty()
@@ -160,6 +158,12 @@ pub(super) async fn authenticate(
             }
         }
     }
+    if !authenticated && !partial && use_password && logon.enabled {
+        ask_for_password(&mut password, events, input).await?;
+        authenticated = timed(session.authenticate_password(user, &password))
+            .await?
+            .success();
+    }
     ensure!(
         authenticated,
         "SSH 认证失败，请检查用户名、密码或私钥{}",
@@ -168,6 +172,29 @@ pub(super) async fn authenticate(
             .unwrap_or_default()
     );
     password.clear();
+    Ok(())
+}
+
+async fn ask_for_password(
+    password: &mut String,
+    events: &Events,
+    input: &mut mpsc::Receiver<Input>,
+) -> Result<()> {
+    if password.is_empty() {
+        *password = events
+            .ask(
+                "SSH 密码".into(),
+                vec![Prompt {
+                    label: "密码".into(),
+                    echo: false,
+                }],
+                input,
+            )
+            .await?
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+    }
     Ok(())
 }
 

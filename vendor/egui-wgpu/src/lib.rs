@@ -59,6 +59,10 @@ pub enum WgpuError {
     #[error(transparent)]
     CreateSurfaceError(#[from] wgpu::CreateSurfaceError),
 
+    #[cfg(all(feature = "winit", windows))]
+    #[error("Failed to configure the startup surface: {0}")]
+    ConfigureStartupSurfaceError(wgpu::Error),
+
     #[cfg(feature = "winit")]
     #[error(transparent)]
     HandleError(#[from] ::winit::raw_window_handle::HandleError),

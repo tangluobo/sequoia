@@ -19,6 +19,11 @@ pub enum Command {
         action: crate::game_dungeons::Action,
         revision: Option<String>,
     },
+    ScreenRecording {
+        request: Box<crate::screen_recording::Request>,
+        #[serde(skip)]
+        control: Option<crate::screen_recording::Control>,
+    },
     ConnectionImport {
         request: crate::connections::Request,
         #[serde(skip)]
@@ -255,6 +260,7 @@ pub enum Command {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Output {
     GameDungeons(crate::game_dungeons::Snapshot),
+    ScreenRecording(crate::screen_recording::Reply),
     ConnectionImport(crate::connections::Output),
     InputShare(crate::input_share::Snapshot),
     Development(crate::development::Output),
@@ -332,6 +338,11 @@ impl CommandHandler for Engine {
                         crate::game_dungeons::execute(path, action, revision)
                     })
                     .await??,
+                ))
+            }),
+            Command::ScreenRecording { request, control } => Box::pin(async move {
+                Ok(Output::ScreenRecording(
+                    crate::screen_recording::execute(*request, control).await?,
                 ))
             }),
             Command::Music { request, control } => Box::pin(async move {

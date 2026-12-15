@@ -1,6 +1,8 @@
+pub(crate) mod graphics;
 mod input;
 #[cfg(all(test, windows))]
 mod interaction_tests;
+pub(crate) mod mouse;
 mod paint;
 mod selection;
 mod status_bar;
@@ -53,6 +55,13 @@ pub(super) fn render(
     let status = session.status();
     let transfer = session.transfer_state();
     let standalone = view.ssh.as_ref().is_some_and(|w| w.standalone.is_some());
+    let mouse_mode = parser.screen().mouse_protocol_mode();
+    let remote_mouse = !standalone
+        && status == Status::Ready
+        && view.ssh_options.is_some()
+        && parser.screen().scrollback() == 0
+        && mouse_mode != vt100::MouseProtocolMode::None;
+    let local_mouse = !remote_mouse || ui.input(|input| input.modifiers.shift);
     if standalone && let Status::Failed(error) = &status {
         ui.colored_label(Color32::RED, error);
     }
@@ -110,14 +119,27 @@ pub(super) fn render(
     if response.clicked() {
         view.clear_selection();
     }
-    if response.is_pointer_button_down_on() {
+    if local_mouse && response.is_pointer_button_down_on() {
         view.paused_output = true;
     }
     let font = crate::font_assets::terminal::font(ui.ctx(), view.font_size.unwrap_or(13.0));
     let cell_width = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M')).max(1.0);
     let height = (font.size + 5.).max(18.);
-    let cols = ((terminal.width() / cell_width) as u16).clamp(20, 500);
-    let rows = ((terminal.height() / height) as u16).clamp(5, 200);
+    parser.set_cell_pixel_height((height * ui.ctx().pixels_per_point()).round() as u16);
+    let (rows, cols) = if connection.kind() == "TN3270" {
+        tomato_services::terminal::TN3270_SIZE
+    } else if let Some(size) = view
+        .ssh_options
+        .as_ref()
+        .and_then(|options| options.terminal_type.fixed_size())
+    {
+        size
+    } else {
+        (
+            ((terminal.height() / height) as u16).clamp(5, 200),
+            ((terminal.width() / cell_width) as u16).clamp(20, 500),
+        )
+    };
     if parser.screen().size() != (rows, cols) {
         parser.set_size(rows, cols);
         if let Err(error) = session.resize(rows, cols)
@@ -126,7 +148,7 @@ pub(super) fn render(
             tab.error = Some(error.to_string());
         }
     }
-    if response.hovered() && !parser.screen().alternate_screen() {
+    if local_mouse && response.hovered() && !parser.screen().alternate_screen() {
         let delta = ui.input(|i| i.smooth_scroll_delta.y);
         if delta.abs() > 0.1 {
             let offset = parser.screen().scrollback();
@@ -139,20 +161,39 @@ pub(super) fn render(
             view.paused_output = parser.screen().scrollback() > 0;
         }
     }
-    let coordinate = |position: egui::Pos2| {
+    let coordinate = |position: egui::Pos2, screen: &vt100::Screen| {
+        let row = ((position.y - terminal.top() - 2.) / height)
+            .floor()
+            .clamp(0.0, f32::from(rows - 1)) as u16;
+        let rendition = screen.line_rendition(row);
         (
-            ((position.y - terminal.top() - 2.) / height)
+            row,
+            ((position.x - terminal.left() - 2.) / paint::line_width(cell_width, rendition))
                 .floor()
-                .clamp(0.0, f32::from(rows - 1)) as u16,
-            ((position.x - terminal.left() - 2.) / cell_width)
-                .floor()
-                .clamp(0.0, f32::from(cols - 1)) as u16,
+                .clamp(0.0, f32::from(rendition.columns(cols) - 1)) as u16,
         )
     };
-    if (response.double_clicked() || response.triple_clicked())
+    if remote_mouse {
+        let protocol = mouse::Protocol {
+            mode: mouse_mode,
+            encoding: parser.screen().mouse_protocol_encoding(),
+        };
+        let bytes = view.mouse.report(ui, &response, protocol, |pos| {
+            coordinate(pos, parser.screen())
+        });
+        if !bytes.is_empty()
+            && let Err(error) = session.write_bytes(&bytes)
+        {
+            tab.error = Some(error.to_string());
+        }
+    } else {
+        view.mouse = Default::default();
+    }
+    if local_mouse
+        && (response.double_clicked() || response.triple_clicked())
         && let Some(pos) = response.interact_pointer_pos()
     {
-        let point = coordinate(pos);
+        let point = coordinate(pos, parser.screen());
         view.selection = Some(if response.triple_clicked() {
             crate::tabs::terminal::Selection {
                 anchor: (parser.screen().visible_row_id() + u64::from(point.0), 0),
@@ -172,16 +213,18 @@ pub(super) fn render(
     {
         intent = Some(Intent::ReconnectTerminal);
     }
-    if response.drag_started()
+    if local_mouse
+        && response.drag_started()
         && let Some(pos) = ui.input(|i| i.pointer.press_origin())
     {
-        let anchor = selection::character(parser.screen(), coordinate(pos));
+        let anchor = selection::character(parser.screen(), coordinate(pos, parser.screen()));
         view.selection_snapshot = None;
         view.selection_anchor = Some(anchor.clone());
         view.selection = Some(anchor);
         view.paused_output = true;
     }
-    if response.dragged()
+    if local_mouse
+        && response.dragged()
         && let Some(pos) = response.interact_pointer_pos()
     {
         let now = ui.input(|i| i.time);
@@ -200,7 +243,7 @@ pub(super) fn render(
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }
-        let target = selection::character(parser.screen(), coordinate(pos));
+        let target = selection::character(parser.screen(), coordinate(pos, parser.screen()));
         if let Some(anchor) = &view.selection_anchor {
             view.selection = Some(if target.anchor >= anchor.anchor {
                 crate::tabs::terminal::Selection {
@@ -215,7 +258,7 @@ pub(super) fn render(
             });
         }
     }
-    if response.drag_stopped() {
+    if local_mouse && response.drag_stopped() {
         selection::snapshot(parser.screen(), view);
     }
     if !standalone {
@@ -237,7 +280,11 @@ pub(super) fn render(
         {
             view.cursor.reset(now);
         }
-        let (cursor_visible, next_edge) = view.cursor.sample(now, status == Status::Ready);
+        let (cursor_visible, next_edge) = if view.appearance().cursor_blink {
+            view.cursor.sample(now, status == Status::Ready)
+        } else {
+            (true, None)
+        };
         if !parser.screen().hide_cursor()
             && parser.screen().scrollback() == 0
             && ui.is_rect_visible(terminal)
@@ -252,7 +299,7 @@ pub(super) fn render(
             terminal,
             &font,
             egui::vec2(cell_width, height),
-            view.selection.as_ref(),
+            view,
             cursor_visible,
         );
     }
@@ -279,72 +326,91 @@ pub(super) fn render(
             tools::local_ports::toolbar(ui, bar, &mut view.local_ports, icons);
         }
     }
-    let menu = egui::Popup::context_menu(&response).show(|ui| {
-        if ui
-            .add_enabled(view.has_selection(), egui::Button::new("复制"))
-            .clicked()
-        {
-            ui.ctx().copy_text(selection::copy(parser.screen(), view));
-            ui.close();
-        }
-        if ui.button("粘贴").clicked() {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            ui.close();
-        }
-        if ui
-            .add_enabled(view.has_selection(), egui::Button::new("复制并粘贴"))
-            .clicked()
-        {
-            let copied = selection::copy(parser.screen(), view);
-            ui.ctx().copy_text(copied.clone());
-            let pasted = input::paste(copied, parser.screen().bracketed_paste());
-            if let Err(error) = session.write(&pasted) {
-                tab.error = Some(error.to_string());
-            } else {
-                view.clear_selection();
-                parser.set_scrollback(0);
-                view.paused_output = false;
-            }
-            ui.close();
-        }
-        if connection.kind() == "LOCAL_TERMINAL" {
-            if ui.add(crate::compact_menu::Item::new("清屏")).clicked() {
-                // Match LocalTerminalPane: clear the emulated display, never run a shell command.
-                parser.process(b"\x1b[2J\x1b[H");
-                parser.set_scrollback(0);
-                view.clear_selection();
-                view.paused_output = false;
-                ui.ctx().request_repaint();
-                ui.close();
-            }
-            return ui.will_parent_close();
-        }
-        ui.separator();
-        if ui.button("全选").clicked() {
-            view.paused_output = true;
-            view.selection = Some(crate::tabs::terminal::Selection {
-                anchor: (parser.screen().first_retained_row(), 0),
-                end: (
-                    parser.screen().first_retained_row()
-                        + parser.screen().history_len() as u64
-                        + u64::from(rows)
-                        - 1,
-                    cols - 1,
-                ),
-            });
-            selection::snapshot(parser.screen(), view);
-            ui.close();
-        }
-        if ui
-            .add_enabled(view.has_selection(), egui::Button::new("清除选择"))
-            .clicked()
-        {
-            view.clear_selection();
-            ui.close();
-        }
-        ui.will_parent_close()
-    });
+    let menu = local_mouse
+        .then(|| {
+            egui::Popup::context_menu(&response).show(|ui| {
+                if view.key_actions.running() && ui.button("停止本地脚本").clicked() {
+                    view.key_actions.cancel();
+                    ui.close();
+                }
+                if session.logon_pending() && ui.button("停止自动登录").clicked() {
+                    if let Err(error) = session.cancel_logon() {
+                        tab.error = Some(error.to_string());
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(view.has_selection(), egui::Button::new("复制"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(selection::copy(parser.screen(), view));
+                    ui.close();
+                }
+                if ui.button("粘贴").clicked() {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(view.has_selection(), egui::Button::new("复制并粘贴"))
+                    .clicked()
+                {
+                    let copied = selection::copy(parser.screen(), view);
+                    ui.ctx().copy_text(copied.clone());
+                    match input::prepare_paste(view, copied, parser.screen().bracketed_paste()) {
+                        Ok(Some(pasted)) => {
+                            if let Err(error) = session.write(&pasted) {
+                                tab.error = Some(error.to_string());
+                            } else {
+                                view.clear_selection();
+                                parser.set_scrollback(0);
+                                view.paused_output = false;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => tab.error = Some(error.to_string()),
+                    }
+                    ui.close();
+                }
+                if connection.kind() == "LOCAL_TERMINAL" {
+                    if ui.add(crate::compact_menu::Item::new("清屏")).clicked() {
+                        // Match LocalTerminalPane: clear the emulated display, never run a shell command.
+                        parser.process(b"\x1b[2J\x1b[H");
+                        parser.set_scrollback(0);
+                        view.clear_selection();
+                        view.paused_output = false;
+                        ui.ctx().request_repaint();
+                        ui.close();
+                    }
+                    return ui.will_parent_close();
+                }
+                ui.separator();
+                if ui.button("全选").clicked() {
+                    view.paused_output = true;
+                    view.selection = Some(crate::tabs::terminal::Selection {
+                        anchor: (parser.screen().first_retained_row(), 0),
+                        end: (
+                            parser.screen().first_retained_row()
+                                + parser.screen().history_len() as u64
+                                + u64::from(rows)
+                                - 1,
+                            cols - 1,
+                        ),
+                    });
+                    selection::snapshot(parser.screen(), view);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(view.has_selection(), egui::Button::new("清除选择"))
+                    .clicked()
+                {
+                    view.clear_selection();
+                    ui.close();
+                }
+                ui.will_parent_close()
+            })
+        })
+        .flatten();
     if menu.is_some_and(|menu| menu.inner) && !standalone {
         // A click on a popup item can take focus away from the terminal.
         view.focused_once = false;
@@ -352,7 +418,11 @@ pub(super) fn render(
         view.cursor.reset(ui.input(|input| input.time));
         ui.ctx().request_repaint();
     }
-    if !standalone && response.has_focus() && status == Status::Ready {
+    if !standalone
+        && response.has_focus()
+        && status == Status::Ready
+        && view.pending_paste.is_none()
+    {
         let (row, col) = parser.screen().cursor_position();
         let cursor = egui::Rect::from_min_size(
             terminal.min
@@ -376,12 +446,135 @@ pub(super) fn render(
                 cursor,
                 &view.composition,
                 &font,
+                view.appearance(),
             );
         }
         let events = ui.input(|i| i.events.clone());
         let control_copy = input::has_control_key(&events, egui::Key::C);
         let control_paste = input::has_control_key(&events, egui::Key::V);
-        for event in events {
+        let mut events = events.into_iter().peekable();
+        while let Some(event) = events.next() {
+            if view.composition.is_empty()
+                && let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = &event
+                && let Some(options) = view.ssh_options.as_deref()
+                && let Some(mapping) = input::manual_mapping(Some(options), *key, *modifiers)
+                && mapping.kind != tomato_core::ssh_terminal::keymap::Kind::Send
+            {
+                if !repeat {
+                    let result = tomato_core::ssh_terminal::keymap::LocalAction::parse(
+                        mapping.kind,
+                        &mapping.sequence,
+                    )
+                    .and_then(|action| {
+                        view.key_actions
+                            .request(action, None, options.allow_local_key_actions)
+                    });
+                    if let Err(error) = result {
+                        tab.error = Some(error.to_string());
+                    }
+                    ui.ctx().request_repaint();
+                }
+                continue;
+            }
+            if view.composition.is_empty()
+                && let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = &event
+                && let Some(data) = input::mapped_key(view.ssh_options.as_deref(), *key, *modifiers)
+            {
+                send_input(ui.ctx(), session, parser, view, &mut tab.error, &data);
+                continue;
+            }
+            if view.composition.is_empty()
+                && let egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = &event
+                && let Some(action) = input::imported_action(
+                    view.ssh_options.as_deref(),
+                    *key,
+                    *physical_key,
+                    *modifiers,
+                )
+            {
+                use tomato_core::ssh_terminal::{decode_sequence, keymap::Action};
+                let data = match action {
+                    Action::Send(sequence) => decode_sequence(sequence).ok(),
+                    Action::TerminalKey(name) => egui::Key::from_name(name)
+                        .and_then(|key| {
+                            terminal_key(
+                                key,
+                                egui::Modifiers::NONE,
+                                parser.screen().application_cursor(),
+                            )
+                        })
+                        .map(String::into_bytes),
+                    Action::Disable => None,
+                    Action::Copy => {
+                        ui.ctx().copy_text(selection::copy(parser.screen(), view));
+                        None
+                    }
+                    Action::Paste => {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                        None
+                    }
+                    Action::ClearScreen => {
+                        parser.process(b"\x1b[2J\x1b[H");
+                        parser.set_scrollback(0);
+                        view.clear_selection();
+                        view.paused_output = false;
+                        None
+                    }
+                    Action::Scroll(lines) => {
+                        let offset = parser
+                            .screen()
+                            .scrollback()
+                            .saturating_add_signed(isize::from(*lines));
+                        parser.set_scrollback(offset);
+                        view.paused_output = parser.screen().scrollback() > 0;
+                        None
+                    }
+                    Action::Local(action) => {
+                        if !repeat && let Some(options) = &view.ssh_options {
+                            let directory = options
+                                .imported_keymap
+                                .as_ref()
+                                .and_then(|map| map.directory.clone());
+                            if let Err(error) = view.key_actions.request(
+                                action.clone(),
+                                directory,
+                                options.allow_local_key_actions,
+                            ) {
+                                tab.error = Some(error.to_string());
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        None
+                    }
+                };
+                // Winit sends the text from a printable key immediately after its key event.
+                if matches!(events.peek(), Some(egui::Event::Text(_))) {
+                    events.next();
+                }
+                if let Some(data) = data {
+                    send_input(ui.ctx(), session, parser, view, &mut tab.error, &data);
+                }
+                continue;
+            }
             let data = match event {
                 egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
                     view.composition = text.chars().take(512).collect();
@@ -396,7 +589,13 @@ pub(super) fn render(
                     after_chars,
                 }) => Some(format!(
                     "{}{}",
-                    "\u{8}".repeat(before_chars.min(1024)),
+                    char::from(
+                        view.ssh_options
+                            .as_ref()
+                            .map_or(8, |options| options.backspace.byte())
+                    )
+                    .to_string()
+                    .repeat(before_chars.min(1024)),
                     "\u{1b}[3~".repeat(after_chars.min(1024))
                 )),
                 egui::Event::Key { .. } if !view.composition.is_empty() => None,
@@ -410,7 +609,13 @@ pub(super) fn render(
                 egui::Event::Paste(text) => {
                     view.clear_selection();
                     // RequestPaste delivers text on a later frame. The held modifiers may differ.
-                    Some(input::paste(text, parser.screen().bracketed_paste()))
+                    match input::prepare_paste(view, text, parser.screen().bracketed_paste()) {
+                        Ok(text) => text,
+                        Err(error) => {
+                            tab.error = Some(error.to_string());
+                            None
+                        }
+                    }
                 }
                 egui::Event::Text(text) => Some(text),
                 egui::Event::Key {
@@ -433,45 +638,73 @@ pub(super) fn render(
                     None
                 }
                 egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                } if cfg!(windows) && connection.kind() == "LOCAL_TERMINAL" => {
+                    // A held Enter would submit repeatedly as soon as the local shell returns.
+                    None
+                }
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    pressed: true,
+                    ..
+                } if view.ssh_options.is_some() => view
+                    .ssh_options
+                    .as_ref()
+                    .map(|options| char::from(options.backspace.byte()).to_string()),
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if connection.kind() == "TN3270" && modifiers.shift => Some("\x1b[Z".into()),
+                egui::Event::Key {
                     key,
                     pressed: true,
                     modifiers,
                     ..
-                } => terminal_key(key, modifiers, parser.screen().application_cursor()),
+                } => input::profile_key(
+                    key,
+                    modifiers,
+                    parser.screen().application_cursor(),
+                    view.ssh_options
+                        .as_ref()
+                        .map(|options| options.terminal_type),
+                ),
                 _ => None,
             };
             if let Some(data) = data {
-                let mut rz = false;
-                for c in data.chars() {
-                    match c {
-                        '\r' | '\n' => {
-                            let line = view.input_line.trim();
-                            rz |= line == "rz" || line.starts_with("rz ");
-                            view.input_line.clear();
-                        }
-                        '\u{3}' | '\u{15}' => view.input_line.clear(),
-                        '\u{7f}' | '\u{8}' => {
-                            view.input_line.pop();
-                        }
-                        c if !c.is_control() && view.input_line.len() < 4096 => {
-                            view.input_line.push(c);
-                        }
-                        _ => {}
-                    }
-                }
-                if let Err(error) = session.write(&data) {
-                    tab.error = Some(error.to_string());
-                } else if rz
-                    && view.ssh.is_some()
-                    && let Err(error) = session.prepare_upload()
-                {
-                    tab.error = Some(error.to_string());
-                }
-                parser.set_scrollback(0);
-                view.paused_output = false;
-                ui.ctx().request_repaint();
+                send_input(
+                    ui.ctx(),
+                    session,
+                    parser,
+                    view,
+                    &mut tab.error,
+                    data.as_bytes(),
+                );
+            }
+            if view.pending_paste.is_some() {
+                break;
             }
         }
+    }
+    if status == Status::Ready {
+        if let Some(text) = input::paste_dialog(ui.ctx(), &tab.id, &mut view.pending_paste) {
+            let data = input::paste(text, parser.screen().bracketed_paste());
+            view.clear_selection();
+            send_input(
+                ui.ctx(),
+                session,
+                parser,
+                view,
+                &mut tab.error,
+                data.as_bytes(),
+            );
+        }
+    } else {
+        view.pending_paste = None;
     }
     if let Status::Authentication { title, prompts } = status {
         view.focused_once = false;
@@ -506,4 +739,43 @@ pub(super) fn render(
             });
     }
     intent
+}
+
+fn send_input(
+    ctx: &egui::Context,
+    session: &tomato_services::terminal::Terminal,
+    parser: &mut vt100::Parser,
+    view: &mut crate::tabs::terminal::TerminalViewState,
+    error: &mut Option<String>,
+    data: &[u8],
+) {
+    let mut rz = false;
+    if let Ok(text) = std::str::from_utf8(data) {
+        for c in text.chars() {
+            match c {
+                '\r' | '\n' => {
+                    let line = view.input_line.trim();
+                    rz |= line == "rz" || line.starts_with("rz ");
+                    view.input_line.clear();
+                }
+                '\u{3}' | '\u{15}' => view.input_line.clear(),
+                '\u{7f}' | '\u{8}' => {
+                    view.input_line.pop();
+                }
+                c if !c.is_control() && view.input_line.len() < 4096 => view.input_line.push(c),
+                _ => {}
+            }
+        }
+    }
+    if let Err(cause) = session.write_bytes(data) {
+        *error = Some(cause.to_string());
+    } else if rz
+        && view.ssh.is_some()
+        && let Err(cause) = session.prepare_upload()
+    {
+        *error = Some(cause.to_string());
+    }
+    parser.set_scrollback(0);
+    view.paused_output = false;
+    ctx.request_repaint();
 }

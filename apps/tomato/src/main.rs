@@ -7,6 +7,8 @@ mod capture;
 #[cfg(target_os = "macos")]
 mod mac_renderer;
 mod render_log;
+#[cfg(target_os = "windows")]
+mod windows_renderer;
 
 struct Desktop(tomato_ui_egui::TomatoApp, capture::Capture);
 impl eframe::App for Desktop {
@@ -62,16 +64,8 @@ pub(crate) fn run(event_loop: Option<eframe::EventLoopBuilderHook>) -> eframe::R
     if let Some(builder) = event_loop {
         options.event_loop_builder = Some(builder);
     }
-    // Upstream's default eagerly loads/enumerates every Windows graphics API.
-    // Try the same preferred Vulkan path first and retain the original APIs as
-    // a fallback if the adapter, device or native surface cannot be initialized.
-    // An explicit backend override always wins (including an empty/invalid one).
-    if cfg!(target_os = "windows")
-        && std::env::var_os("WGPU_BACKEND").is_none()
-        && std::env::var_os("WGPU_POWER_PREF").is_none()
-    {
-        options.wgpu_preferred_backend = Some(eframe::egui_wgpu::wgpu::Backends::VULKAN);
-    }
+    #[cfg(target_os = "windows")]
+    windows_renderer::configure(&mut options);
     if std::env::var_os("TOMATO_UI_CAPTURE").is_some() {
         options.viewport = options
             .viewport

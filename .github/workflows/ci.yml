@@ -59,7 +59,7 @@ jobs:
           distribution: graalvm-community
           java-version: '25'
       - name: Native fixture dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev unixodbc-dev libkrb5-dev libclang-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev unixodbc-dev libkrb5-dev libclang-dev libpipewire-0.3-dev
       - uses: ilammy/setup-nasm@v1
         with:
           version: '3.01'
@@ -147,7 +147,7 @@ jobs:
         run: python scripts/build-access-export.py
       - uses: Swatinem/rust-cache@v2
       - name: Native database fixture dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev unixodbc-dev libkrb5-dev libclang-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev unixodbc-dev libkrb5-dev libclang-dev libpipewire-0.3-dev
       - uses: ilammy/setup-nasm@v1
         if: runner.arch == 'X64'
         with:
@@ -183,7 +183,7 @@ jobs:
           version: '3.01'
       - name: Linux native dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev unixodbc-dev libkrb5-dev libclang-dev krb5-kdc krb5-user krb5-admin-server
+        run: sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev unixodbc-dev libkrb5-dev libclang-dev libpipewire-0.3-dev krb5-kdc krb5-user krb5-admin-server
       - name: macOS ODBC driver manager
         if: runner.os == 'macOS'
         run: brew install unixodbc

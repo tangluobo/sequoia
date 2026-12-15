@@ -39,8 +39,8 @@ try {
    if([Math]::Abs($portHeaderTop-53) -gt 0.75){throw ('Port header differs from original Java y=53: '+$portHeaderTop)}
   }
   if($mode -eq 'fonts'){
-   $fontRows=@($proof.textRows|Where-Object{$_.text -match '(?i)mono|consol|courier|menlo|dejavu|liberation|sarasa|cascadia|jetbrains'})
-   if(!$proof.fontArrow -or $fontRows.Count -lt 3 -or @($fontRows|Where-Object{$_.rows -ne 1}).Count){throw 'Font popup did not open with single-line installed font names'}
+   $fontRows=@($proof.textRows|Where-Object{$proof.fontNames -contains $_.text})
+   if(!$proof.fontArrow -or $fontRows.Count -lt 3 -or '搜索字体' -notin $proof.textRows.text -or @($fontRows|Where-Object{$_.rows -ne 1}).Count){throw 'Font popup did not open with searchable single-line system font names'}
   }
   $results+=@{mode=$mode;path=$env:TOMATO_SSH_CAPTURE_PATH;sha256=(Get-FileHash -LiteralPath $env:TOMATO_SSH_CAPTURE_PATH).Hash;sessionReady=$proof.sessionReady;exitCode=0}
  }

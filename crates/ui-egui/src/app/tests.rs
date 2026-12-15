@@ -19,6 +19,7 @@ mod persistence;
 mod queries;
 mod query_rows;
 mod recovery;
+mod screen_recording;
 mod sql_completion;
 mod sql_icons;
 mod sql_scope;

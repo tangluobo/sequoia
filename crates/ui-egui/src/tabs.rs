@@ -21,6 +21,7 @@ pub mod port_mapping;
 pub mod queries;
 pub mod query_results;
 pub mod redis;
+pub mod screen_recording;
 pub mod server;
 pub mod shortcut;
 pub mod sql_scope;
@@ -103,6 +104,7 @@ pub struct ToolState {
     pub downloader: Option<Box<downloader::State>>,
     pub(crate) music: Option<Box<crate::panels::music::State>>,
     pub game_dungeons: Option<Box<game_dungeons::State>>,
+    pub screen_recording: Option<Box<screen_recording::State>>,
     pub shortcut: Option<Box<shortcut::State>>,
     pub icon_tool: Option<Box<icon_tool::State>>,
     pub extractor: Option<Box<extractor::State>>,
@@ -135,6 +137,7 @@ impl ToolState {
             }),
             music: None,
             game_dungeons: (kind == "game_dungeons").then(Default::default),
+            screen_recording: None,
             shortcut: None,
             icon_tool: None,
             extractor: None,
@@ -235,7 +238,14 @@ pub fn create_tab(
             }),
             connection: std::sync::Arc::new(connection.clone()),
         },
-        "LOCAL_DIRECTORY" | "FTP" | "S3" | "ALIYUN_OSS" | "SSH" | "SFTP" | "LOCAL_TERMINAL" => {
+        "LOCAL_DIRECTORY" | "FTP" | "S3" | "ALIYUN_OSS" | "SSH" | "SFTP" | "LOCAL_TERMINAL"
+        | "TN3270" => {
+            let tn3270 = connection.kind() == "TN3270";
+            let (rows, cols) = if tn3270 {
+                tomato_services::terminal::TN3270_SIZE
+            } else {
+                (32, 120)
+            };
             Panel::Terminal {
                 connection: connection.clone(),
                 session: Terminal::start(
@@ -243,7 +253,7 @@ pub fn create_tab(
                     runtime.ok_or_else(|| anyhow::anyhow!("后台运行时不可用"))?,
                 )?,
                 view: terminal::TerminalViewState {
-                    ssh: (connection.kind() != "LOCAL_TERMINAL").then(|| {
+                    ssh: (!matches!(connection.kind(), "LOCAL_TERMINAL" | "TN3270")).then(|| {
                         let mut workspace = ssh::Workspace::default();
                         if connection.kind() != "SSH" {
                             let path = if connection.kind() == "LOCAL_DIRECTORY"
@@ -265,9 +275,13 @@ pub fn create_tab(
                     ..Default::default()
                 },
                 parser: Box::new(vt100::Parser::new(
-                    32,
-                    120,
-                    tomato_core::limits::TERMINAL_SCROLLBACK,
+                    rows,
+                    cols,
+                    if tn3270 {
+                        0
+                    } else {
+                        tomato_core::limits::TERMINAL_SCROLLBACK
+                    },
                 )),
             }
         }

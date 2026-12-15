@@ -1,4 +1,24 @@
 use super::*;
+
+#[test]
+fn catalog_lists_proportional_fonts_once_and_loads_the_selected_family() {
+    let definitions = egui::FontDefinitions::default();
+    let bytes = definitions.font_data["Ubuntu-Light"].font.to_vec();
+    let mut database = Database::new();
+    database.load_font_data(bytes.clone());
+    database.load_font_data(bytes);
+    let catalog = Catalog::new(database);
+
+    assert_eq!(catalog.names[0], "monospace");
+    let ubuntu: Vec<_> = catalog
+        .names
+        .iter()
+        .filter(|name| name.starts_with("Ubuntu"))
+        .collect();
+    assert_eq!(ubuntu.len(), 1);
+    assert!(catalog.font(ubuntu[0]).is_some());
+}
+
 fn frame(ctx: &Context) {
     let mut output = ctx.run_ui(Default::default(), |ui| {
         ui.label("font fixture");

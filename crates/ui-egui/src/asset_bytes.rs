@@ -4,6 +4,9 @@ pub fn bytes(name: &str) -> Option<&'static [u8]> {
         "images/connect/tool-icons/game-dungeons.svg" => Some(include_bytes!(
             "../assets/images/connect/tool-icons/game-dungeons.svg"
         )),
+        "images/connect/tool-icons/screen-recording.svg" => Some(include_bytes!(
+            "../assets/images/connect/tool-icons/screen-recording.svg"
+        )),
         "images/tools/image-converter-header.svg" => Some(include_bytes!(
             "../assets/images/tools/image-converter-header.svg"
         )),

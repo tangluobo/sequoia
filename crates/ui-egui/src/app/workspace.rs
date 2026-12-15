@@ -46,6 +46,7 @@ impl TomatoApp {
             }
             return;
         }
+        self.poll_recording_shortcuts(ctx);
         if self.section != 0
             && let Some(commit) = tree_rename::finish(&mut self.tree_rename, ctx, true)
         {
@@ -186,18 +187,29 @@ impl TomatoApp {
                     }
                 }
                 if session.status() == tomato_services::terminal::Status::Ready
+                    && !session.logon_pending()
                     && let Some(command) = view.initial_command.take()
                     && let Err(error) = session.write(&format!("{command}\r"))
                 {
                     tab.error = Some(error.to_string());
                 }
                 let mut consumed = 0;
+                if let Err(error) =
+                    view.key_actions
+                        .poll(self.runtime.as_ref(), ctx, session, parser.screen())
+                {
+                    tab.error = Some(error.to_string());
+                }
                 while consumed < 64 * 1024
                     && let Some(data) = session.try_read()
                 {
                     consumed += data.len();
+                    if let Err(error) = view.key_actions.observe(&data) {
+                        tab.error = Some(error.to_string());
+                    }
                     let visible = parser.screen().visible_row_id();
                     let actions = view.control.process(&data, parser);
+                    view.graphics.receive(&self.context, parser);
                     if view.alternate != parser.screen().alternate_screen() {
                         view.alternate = parser.screen().alternate_screen();
                         view.clear_selection();
@@ -709,6 +721,11 @@ impl TomatoApp {
                         view.status = format!("运行失败: {error:#}");
                     }
                     if let Panel::Tool(tool) = &mut tab.panel
+                        && let Some(recording) = &mut tool.screen_recording
+                    {
+                        recording.control = None;
+                    }
+                    if let Panel::Tool(tool) = &mut tab.panel
                         && let Some(view) = &mut tool.trae
                     {
                         view.pending_selection = None;
@@ -1210,6 +1227,11 @@ impl TomatoApp {
                                 state.accept(value);
                             }
                         }
+                        (Output::ScreenRecording(value), Panel::Tool(tool), _) => {
+                            if let Some(state) = &mut tool.screen_recording {
+                                state.accept(value);
+                            }
+                        }
                         (Output::Mongo(value), Panel::Mongo { view, .. }, _) => view.accept(value),
                         (Output::Cloud(value), Panel::Cloud { view, .. }, _) => view.accept(value),
                         (
@@ -1571,6 +1593,7 @@ impl TomatoApp {
                     }
                     self.prepare_downloader(tool);
                     self.prepare_game_dungeons(tool);
+                    self.prepare_screen_recording(tool);
                 }
                 let first = match &tab.panel {
                     Panel::Tool(tool) if tool.kind == "json_tool" => Some(Command::JsonHistory {
@@ -1639,6 +1662,7 @@ impl TomatoApp {
             }
             self.prepare_downloader(&mut state);
             self.prepare_game_dungeons(&mut state);
+            self.prepare_screen_recording(&mut state);
             let history_path = state.history_path.clone();
             self.tabs.push(Tab {
                 id: id.clone(),
@@ -1874,6 +1898,7 @@ impl TomatoApp {
         }
         let quiet = completion_quiet || matches!(purpose, Purpose::DesignSql(_));
         let hosts_command = matches!(&command, Command::Hosts { .. });
+        let recording_command = matches!(&command, Command::ScreenRecording { .. });
         let saving_document = matches!(purpose, Purpose::Save(_));
         let saving_table = matches!(purpose, Purpose::TableSave);
         match self.queue.submit(command) {
@@ -1932,6 +1957,15 @@ impl TomatoApp {
                 }
             }
             Err(error) => {
+                if recording_command
+                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+                    && let Panel::Tool(tool) = &mut tab.panel
+                    && let Some(recording) = &mut tool.screen_recording
+                {
+                    recording.control = None;
+                    tab.error = Some(format!("屏幕录制操作未提交：{error:#}"));
+                    return;
+                }
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
                     && record_save_failure(tab, &purpose, &error)
                 {
@@ -2062,6 +2096,7 @@ impl TomatoApp {
                                 terminal_config::scrollback_lines(connection, &self.settings);
                             view.reconnected(parser, scrollback);
                             tab.error = None;
+                            terminal_config::apply_runtime(tab, &self.settings);
                         }
                         Err(error) => tab.error = Some(format!("{error:#}")),
                     }
@@ -2284,6 +2319,9 @@ impl TomatoApp {
                     }
                 }
                 Panel::Tool(tool) => {
+                    if let Some(recording) = &tool.screen_recording {
+                        recording.directory_editor.release(&self.context);
+                    }
                     if let Some(hosts) = &tool.hosts {
                         hosts.editor.release(&self.context);
                         hosts.rename_editor.release(&self.context);

@@ -50,6 +50,12 @@ pub(super) fn render(
     let error = operation_error.or(session_error);
     let text = if let Some(error) = error {
         format!("{label}    {}", error.lines().next().unwrap_or_default())
+    } else if connection.kind() == "TN3270" {
+        format!(
+            "{label}    {}:{}    TN3270 · IBM 3278-2",
+            connection.text("host"),
+            connection.number("port")
+        )
     } else {
         format!(
             "{label}    {}@{}:{}    UTF-8",

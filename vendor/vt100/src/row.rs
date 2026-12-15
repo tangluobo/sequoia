@@ -1,9 +1,31 @@
 use crate::term::BufWrite as _;
 
+/// DEC line rendition, independent of each cell's Unicode width.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LineRendition {
+    /// Ordinary terminal line.
+    #[default]
+    Normal,
+    /// Characters are twice as wide as on a normal line.
+    DoubleWidth,
+    /// The upper half of a double-width, double-height line.
+    DoubleHeightTop,
+    /// The lower half of a double-width, double-height line.
+    DoubleHeightBottom,
+}
+
+impl LineRendition {
+    /// Logical character columns available for this line.
+    pub fn columns(self, normal: u16) -> u16 {
+        if self == Self::Normal { normal } else { (normal / 2).max(1) }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Row {
     cells: Vec<crate::cell::Cell>,
     wrapped: bool,
+    pub(crate) rendition: LineRendition,
 }
 
 impl Row {
@@ -11,6 +33,7 @@ impl Row {
         Self {
             cells: vec![crate::cell::Cell::default(); usize::from(cols)],
             wrapped: false,
+            rendition: LineRendition::Normal,
         }
     }
 
@@ -26,6 +49,18 @@ impl Row {
         for cell in &mut self.cells {
             cell.clear(attrs);
         }
+        self.wrapped = false;
+    }
+
+    pub(crate) fn set_rendition(&mut self, rendition: LineRendition) {
+        let limit = rendition.columns(self.cols());
+        if self.get(limit).is_some_and(crate::cell::Cell::is_wide_continuation) {
+            self.clear_wide(limit);
+        }
+        for cell in self.cells.iter_mut().skip(usize::from(limit)) {
+            *cell = crate::cell::Cell::default();
+        }
+        self.rendition = rendition;
         self.wrapped = false;
     }
 

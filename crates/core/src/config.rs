@@ -83,11 +83,12 @@ impl Connection {
 
 fn redact(key: &str, value: &mut Value) {
     let name = key.to_ascii_lowercase();
-    if ["password", "secret", "token", "accesskey"]
-        .iter()
-        .any(|word| name.contains(word))
-        && !name.contains("savepassword")
-        && !name.contains("usepassword")
+    if key == crate::ssh_terminal::logon::KEY
+        || ["password", "secret", "token", "accesskey"]
+            .iter()
+            .any(|word| name.contains(word))
+            && !name.contains("savepassword")
+            && !name.contains("usepassword")
     {
         *value = Value::Null;
     } else {
