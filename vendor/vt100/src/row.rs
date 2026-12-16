@@ -118,6 +118,10 @@ impl Row {
         self.wrapped
     }
 
+    pub(crate) fn is_visibly_blank(&self) -> bool {
+        !self.wrapped && self.cells.iter().all(crate::cell::Cell::is_visibly_blank)
+    }
+
     pub fn clear_wide(&mut self, col: u16) {
         let cell = &self.cells[usize::from(col)];
         let other = if cell.is_wide() {

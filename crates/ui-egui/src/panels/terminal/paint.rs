@@ -20,6 +20,7 @@ pub(super) fn screen(
     view.graphics.paint(&painter, screen, rect, cell_size);
     let baseline = centered_baseline(&painter, font, height);
     let (rows, cols) = screen.size();
+    let first_row = screen.visible_row_id();
     let range = view.selection.as_ref().map(|s| {
         if s.anchor <= s.end {
             (s.anchor, s.end)
@@ -53,7 +54,7 @@ pub(super) fn screen(
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
-            let absolute = (screen.visible_row_id() + u64::from(row), col);
+            let absolute = (first_row + u64::from(row), col);
             if range.is_some_and(|(start, end)| start <= absolute && absolute <= end) {
                 bg = rgb(appearance.palette.selection);
             }

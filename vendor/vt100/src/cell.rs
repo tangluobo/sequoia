@@ -82,6 +82,15 @@ impl Cell {
         self.len > 0
     }
 
+    pub(crate) fn is_visibly_blank(&self) -> bool {
+        self.bgcolor() == crate::attrs::Color::Default
+            && !self.inverse()
+            && !self.underline()
+            && self.contents[..self.len()]
+                .iter()
+                .all(|ch| ch.is_whitespace())
+    }
+
     /// Returns whether the text data in the cell represents a wide character.
     #[must_use]
     pub fn is_wide(&self) -> bool {

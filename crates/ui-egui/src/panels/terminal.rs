@@ -55,13 +55,17 @@ pub(super) fn render(
     let status = session.status();
     let transfer = session.transfer_state();
     let standalone = view.ssh.as_ref().is_some_and(|w| w.standalone.is_some());
+    let ssh_terminal = !standalone && view.ssh_options.is_some();
+    let alternate = parser.screen().alternate_screen();
     let mouse_mode = parser.screen().mouse_protocol_mode();
-    let remote_mouse = !standalone
-        && status == Status::Ready
-        && view.ssh_options.is_some()
-        && parser.screen().scrollback() == 0
-        && mouse_mode != vt100::MouseProtocolMode::None;
-    let local_mouse = !remote_mouse || ui.input(|input| input.modifiers.shift);
+    let mouse_reporting =
+        ssh_terminal && status == Status::Ready && mouse_mode != vt100::MouseProtocolMode::None;
+    let shift = ui.input(|input| input.modifiers.shift);
+    let scroll_locally = if alternate {
+        ssh_terminal
+    } else {
+        !mouse_reporting || parser.screen().scrollback() > 0 || shift
+    };
     if standalone && let Status::Failed(error) = &status {
         ui.colored_label(Color32::RED, error);
     }
@@ -88,7 +92,7 @@ pub(super) fn render(
         let tool_rect = split_tools(ui, &mut terminal, &mut ports.ratio);
         tools::local_ports::render(ui, tool_rect, ports, icons);
     }
-    if !standalone && !parser.screen().alternate_screen() && parser.screen().history_len() > 0 {
+    if !standalone && !alternate && parser.screen().history_len() > 0 {
         let track = egui::Rect::from_min_max(
             egui::pos2(terminal.right() - 12., terminal.top()),
             terminal.max,
@@ -119,9 +123,6 @@ pub(super) fn render(
     if response.clicked() {
         view.clear_selection();
     }
-    if local_mouse && response.is_pointer_button_down_on() {
-        view.paused_output = true;
-    }
     let font = crate::font_assets::terminal::font(ui.ctx(), view.font_size.unwrap_or(13.0));
     let cell_width = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M')).max(1.0);
     let height = (font.size + 5.).max(18.);
@@ -148,7 +149,7 @@ pub(super) fn render(
             tab.error = Some(error.to_string());
         }
     }
-    if local_mouse && response.hovered() && !parser.screen().alternate_screen() {
+    if !standalone && scroll_locally && response.hovered() {
         let delta = ui.input(|i| i.smooth_scroll_delta.y);
         if delta.abs() > 0.1 {
             let offset = parser.screen().scrollback();
@@ -160,6 +161,11 @@ pub(super) fn render(
             });
             view.paused_output = parser.screen().scrollback() > 0;
         }
+    }
+    let remote_mouse = mouse_reporting && parser.screen().scrollback() == 0;
+    let local_mouse = !remote_mouse || shift;
+    if local_mouse && response.is_pointer_button_down_on() {
+        view.paused_output = true;
     }
     let coordinate = |position: egui::Pos2, screen: &vt100::Screen| {
         let row = ((position.y - terminal.top() - 2.) / height)
@@ -173,21 +179,23 @@ pub(super) fn render(
                 .clamp(0.0, f32::from(rendition.columns(cols) - 1)) as u16,
         )
     };
-    if remote_mouse {
+    let mouse_bytes = if remote_mouse {
         let protocol = mouse::Protocol {
             mode: mouse_mode,
             encoding: parser.screen().mouse_protocol_encoding(),
+            report_wheel: !scroll_locally,
         };
-        let bytes = view.mouse.report(ui, &response, protocol, |pos| {
+        view.mouse.report(ui, &response, protocol, |pos| {
             coordinate(pos, parser.screen())
-        });
-        if !bytes.is_empty()
-            && let Err(error) = session.write_bytes(&bytes)
-        {
-            tab.error = Some(error.to_string());
-        }
+        })
     } else {
         view.mouse = Default::default();
+        Vec::new()
+    };
+    if !mouse_bytes.is_empty()
+        && let Err(error) = session.write_bytes(&mouse_bytes)
+    {
+        tab.error = Some(error.to_string());
     }
     if local_mouse
         && (response.double_clicked() || response.triple_clicked())

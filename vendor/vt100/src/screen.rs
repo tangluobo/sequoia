@@ -66,6 +66,9 @@ impl Default for MouseProtocolEncoding {
 pub struct Screen {
     grid: crate::grid::Grid,
     alternate_grid: crate::grid::Grid,
+    alternate_history: bool,
+    alternate_primary_rows: u16,
+    alternate_view_top: Option<u64>,
 
     attrs: crate::attrs::Attrs,
     saved_attrs: crate::attrs::Attrs,
@@ -98,6 +101,9 @@ impl Screen {
         Self {
             grid,
             alternate_grid: crate::grid::Grid::new(size, 0),
+            alternate_history: false,
+            alternate_primary_rows: 0,
+            alternate_view_top: None,
 
             attrs: crate::attrs::Attrs::default(),
             saved_attrs: crate::attrs::Attrs::default(),
@@ -122,17 +128,33 @@ impl Screen {
     }
 
     pub(crate) fn set_size(&mut self, rows: u16, cols: u16) {
+        let alternate_offset = self.alternate_view_top.map(|_| self.scrollback());
         if let Some(emulation) = &mut self.emulation {
             emulation.resize(cols);
         }
         self.grid.set_size(crate::grid::Size { rows, cols });
         self.alternate_grid
             .set_size(crate::grid::Size { rows, cols });
+        if self.alternate_history && self.alternate_screen() {
+            self.alternate_primary_rows = self.grid.occupied_rows();
+        }
+        if let Some(offset) = alternate_offset {
+            self.set_scrollback(offset);
+        }
     }
 
     pub(crate) fn enable_emulation(&mut self) {
         let cols = self.grid.size().cols;
         self.emulation.get_or_insert_with(|| Box::new(crate::emulation::Emulation::new(cols)));
+    }
+
+    pub(crate) fn enable_alternate_history(&mut self) {
+        if !self.alternate_history && self.alternate_screen() {
+            self.alternate_primary_rows = self.grid.occupied_rows();
+        }
+        self.alternate_history = true;
+        self.alternate_grid
+            .retain_top_rows(self.grid.scrollback_len());
     }
 
     /// Returns the current size of the terminal.
@@ -150,16 +172,31 @@ impl Screen {
     /// `0` when the normal screen is in view.
     #[must_use]
     pub fn scrollback(&self) -> usize {
-        self.grid().scrollback()
+        self.alternate_history_span().map_or_else(
+            || self.grid().scrollback(),
+            |(first, live)| {
+                (live - self.alternate_view_top.unwrap_or(live).clamp(first, live)) as usize
+            },
+        )
     }
 
     pub(crate) fn set_scrollback(&mut self, rows: usize) {
-        self.grid_mut().set_scrollback(rows);
+        if let Some((first, live)) = self.alternate_history_span() {
+            let top = live.saturating_sub(rows as u64).max(first);
+            self.alternate_view_top = (top < live).then_some(top);
+        } else {
+            self.grid_mut().set_scrollback(rows);
+        }
     }
 
     pub(crate) fn set_scrollback_limit(&mut self, rows: usize) {
-        // The alternate screen never owns shell history.
         self.grid.set_scrollback_limit(rows);
+        if self.alternate_history {
+            self.alternate_grid.set_scrollback_limit(rows);
+            if self.alternate_screen() {
+                self.set_scrollback(self.scrollback());
+            }
+        }
     }
 
     /// Returns the text contents of the terminal.
@@ -174,7 +211,7 @@ impl Screen {
     }
 
     fn write_contents(&self, contents: &mut String) {
-        self.grid().write_contents(contents);
+        self.grid().write_contents(contents, self.visible_rows());
     }
 
     /// Returns the text contents of the terminal by row, restricted to the
@@ -189,7 +226,7 @@ impl Screen {
         start: u16,
         width: u16,
     ) -> impl Iterator<Item = String> + '_ {
-        self.grid().visible_rows().map(move |row| {
+        self.visible_rows().map(move |row| {
             let mut contents = String::new();
             row.write_contents(&mut contents, start, width, false);
             contents
@@ -215,7 +252,6 @@ impl Screen {
                 let (_, cols) = self.size();
                 let mut contents = String::new();
                 for (i, row) in self
-                    .grid()
                     .visible_rows()
                     .enumerate()
                     .skip(usize::from(start_row))
@@ -295,7 +331,9 @@ impl Screen {
 
     fn write_contents_formatted(&self, contents: &mut Vec<u8>) {
         crate::term::HideCursor::new(self.hide_cursor()).write_buf(contents);
-        let prev_attrs = self.grid().write_contents_formatted(contents);
+        let prev_attrs = self
+            .grid()
+            .write_contents_formatted(contents, self.visible_rows());
         self.attrs.write_escape_code_diff(contents, &prev_attrs);
     }
 
@@ -317,7 +355,7 @@ impl Screen {
         width: u16,
     ) -> impl Iterator<Item = Vec<u8>> + '_ {
         let mut wrapping = false;
-        self.grid().visible_rows().enumerate().map(move |(i, row)| {
+        self.visible_rows().enumerate().map(move |(i, row)| {
             // number of rows in a grid is stored in a u16 (see Size), so
             // visible_rows can never return enough rows to overflow here
             let i = i.try_into().unwrap();
@@ -364,6 +402,7 @@ impl Screen {
             contents,
             prev.grid(),
             prev.attrs,
+            self.visible_rows().zip(prev.visible_rows()),
         );
         self.attrs.write_escape_code_diff(contents, &prev_attrs);
     }
@@ -384,9 +423,8 @@ impl Screen {
         start: u16,
         width: u16,
     ) -> impl Iterator<Item = Vec<u8>> + 'a {
-        self.grid()
-            .visible_rows()
-            .zip(prev.grid().visible_rows())
+        self.visible_rows()
+            .zip(prev.visible_rows())
             .enumerate()
             .map(move |(i, (row, prev_row))| {
                 // number of rows in a grid is stored in a u16 (see Size), so
@@ -648,12 +686,12 @@ impl Screen {
     /// exists.
     #[must_use]
     pub fn cell(&self, row: u16, col: u16) -> Option<&crate::cell::Cell> {
-        self.grid().visible_cell(crate::grid::Pos { row, col })
+        self.visible_row(row).and_then(|line| line.get(col))
     }
 
     /// DEC character geometry of a visible row.
     pub fn line_rendition(&self, row: u16) -> crate::LineRendition {
-        self.grid().visible_row(row).map_or(crate::LineRendition::Normal, |row| row.rendition)
+        self.visible_row(row).map_or(crate::LineRendition::Normal, |row| row.rendition)
     }
 
     /// Changes when the active raster display is erased or reset.
@@ -662,31 +700,49 @@ impl Screen {
     }
 
     /// Number of retained history rows, without changing the viewport.
-    pub fn history_len(&self) -> usize { self.grid().history_len() }
+    pub fn history_len(&self) -> usize {
+        self.alternate_history_span().map_or_else(
+            || self.grid().history_len(),
+            |(first, live)| (live - first) as usize,
+        )
+    }
 
     /// Stable row ID of the first retained history row.
-    pub fn first_retained_row(&self) -> u64 { self.grid().discarded_rows() }
+    pub fn first_retained_row(&self) -> u64 {
+        self.alternate_history_span()
+            .map_or_else(|| self.grid().discarded_rows(), |(first, _)| first)
+    }
 
     /// Stable row ID of the top visible row.
     pub fn visible_row_id(&self) -> u64 {
-        self.first_retained_row() + (self.history_len() - self.scrollback()) as u64
+        if let Some((first, live)) = self.alternate_history_span() {
+            self.alternate_view_top.unwrap_or(live).clamp(first, live)
+        } else {
+            let grid = self.grid();
+            grid.discarded_rows() + (grid.history_len() - grid.scrollback()) as u64
+        }
     }
 
     /// Borrow a cell in history or the live screen without copying the screen.
     pub fn absolute_cell(&self, row: u64, col: u16) -> Option<&crate::cell::Cell> {
-        self.grid().absolute_row(row).and_then(|line| line.get(col))
+        self.absolute_row(row).and_then(|line| line.get(col))
     }
 
     /// Whether a history/live row is a soft-wrapped continuation.
     pub fn absolute_row_wrapped(&self, row: u64) -> bool {
-        self.grid().absolute_row(row).map_or(false, crate::row::Row::wrapped)
+        if self.alternate_history
+            && self.alternate_screen()
+            && row.saturating_add(1) == self.primary_end()
+        {
+            return false;
+        }
+        self.absolute_row(row).map_or(false, crate::row::Row::wrapped)
     }
 
     /// Returns whether the text in row `row` should wrap to the next line.
     #[must_use]
     pub fn row_wrapped(&self, row: u16) -> bool {
-        self.grid()
-            .visible_row(row)
+        self.visible_row(row)
             .map_or(false, crate::row::Row::wrapped)
     }
 
@@ -828,6 +884,64 @@ impl Screen {
         }
     }
 
+    fn primary_end(&self) -> u64 {
+        self.grid.discarded_rows()
+            + self.grid.history_len() as u64
+            + u64::from(self.alternate_primary_rows)
+    }
+
+    fn alternate_history_span(&self) -> Option<(u64, u64)> {
+        if !self.alternate_history || !self.alternate_screen() {
+            return None;
+        }
+        let retained = self.alternate_grid.history_len();
+        let discarded = self.alternate_grid.discarded_rows();
+        let primary_end = self.primary_end();
+        // The primary screen supplies the oldest part of the window until the
+        // alternate screen fills the history budget with its own rows.
+        let primary_rows = if discarded == 0 {
+            self.grid
+                .scrollback_len()
+                .saturating_sub(retained)
+                .min(self.grid.history_len() + usize::from(self.alternate_primary_rows))
+        } else {
+            0
+        };
+        let alternate_start = primary_end + discarded;
+        Some((
+            alternate_start - primary_rows as u64,
+            alternate_start + retained as u64,
+        ))
+    }
+
+    fn absolute_row(&self, row: u64) -> Option<&crate::row::Row> {
+        if let Some((first, _)) = self.alternate_history_span() {
+            if row < first {
+                return None;
+            }
+            let primary_end = self.primary_end();
+            if row < primary_end {
+                self.grid.absolute_row(row)
+            } else {
+                self.alternate_grid.absolute_row(row - primary_end)
+            }
+        } else {
+            self.grid().absolute_row(row)
+        }
+    }
+
+    fn visible_row(&self, row: u16) -> Option<&crate::row::Row> {
+        if self.alternate_view_top.is_some() && row < self.size().0 {
+            self.absolute_row(self.visible_row_id() + u64::from(row))
+        } else {
+            self.grid().visible_row(row)
+        }
+    }
+
+    fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> + '_ {
+        (0..self.size().0).filter_map(|row| self.visible_row(row))
+    }
+
     fn grid_mut(&mut self) -> &mut crate::grid::Grid {
         if self.mode(MODE_ALTERNATE_SCREEN) {
             &mut self.alternate_grid
@@ -837,12 +951,22 @@ impl Screen {
     }
 
     fn enter_alternate_grid(&mut self) {
+        if self.alternate_history && !self.alternate_screen() {
+            // The primary screen stays intact. Only its occupied prefix joins
+            // the alternate history, so unused rows do not separate the two.
+            self.alternate_primary_rows = self.grid.occupied_rows();
+        }
         self.grid_mut().set_scrollback(0);
         self.set_mode(MODE_ALTERNATE_SCREEN);
         self.alternate_grid.allocate_rows();
     }
 
     fn exit_alternate_grid(&mut self) {
+        if self.alternate_screen() && self.alternate_history {
+            self.alternate_primary_rows = 0;
+            self.alternate_view_top = None;
+            self.alternate_grid.clear_scrollback();
+        }
         self.clear_mode(MODE_ALTERNATE_SCREEN);
     }
 
@@ -1234,6 +1358,7 @@ impl Screen {
     // ESC c
     fn ris(&mut self) {
         let enhanced = self.emulation.is_some();
+        let alternate_history = self.alternate_history;
         let cell_pixel_height = self.cell_pixel_height;
         let graphics_generation = self.graphics_generation.wrapping_add(1);
         let title = self.title.clone();
@@ -1247,6 +1372,9 @@ impl Screen {
         self.graphics_generation = graphics_generation;
         if enhanced {
             self.enable_emulation();
+        }
+        if alternate_history {
+            self.enable_alternate_history();
         }
 
         self.title = title;

@@ -11,6 +11,7 @@ pub(crate) struct State {
 pub(super) struct Protocol {
     pub mode: Mode,
     pub encoding: Encoding,
+    pub report_wheel: bool,
 }
 
 impl State {
@@ -81,7 +82,8 @@ impl State {
                     }
                     Event::MouseWheel {
                         delta, modifiers, ..
-                    } if !modifiers.shift
+                    } if protocol.report_wheel
+                        && !modifiers.shift
                         && protocol.mode != Mode::Press
                         && response.contains_pointer()
                         && delta.y != 0.0 =>
@@ -168,6 +170,7 @@ mod tests {
         let protocol = Protocol {
             mode: Mode::ButtonMotion,
             encoding: Encoding::Sgr,
+            report_wheel: true,
         };
         let mut bytes = Vec::new();
         protocol.write(&mut bytes, 0, (4, 9), Modifiers::CTRL, false);

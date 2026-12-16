@@ -14,6 +14,7 @@ pub struct Grid {
     scrollback_len: usize,
     scrollback_offset: usize,
     discarded_rows: u64,
+    retain_top_rows: bool,
 }
 
 impl Grid {
@@ -31,6 +32,7 @@ impl Grid {
             scrollback_len,
             scrollback_offset: 0,
             discarded_rows: 0,
+            retain_top_rows: false,
         }
     }
 
@@ -150,6 +152,13 @@ impl Grid {
         self.rows.iter()
     }
 
+    pub fn occupied_rows(&self) -> u16 {
+        self.rows
+            .iter()
+            .rposition(|row| !row.is_visibly_blank())
+            .map_or(0, |index| index as u16 + 1)
+    }
+
     pub fn drawing_rows_mut(
         &mut self,
     ) -> impl Iterator<Item = &mut crate::row::Row> {
@@ -177,10 +186,6 @@ impl Grid {
             .unwrap()
     }
 
-    pub fn visible_cell(&self, pos: Pos) -> Option<&crate::cell::Cell> {
-        self.visible_row(pos.row).and_then(|r| r.get(pos.col))
-    }
-
     pub fn drawing_cell(&self, pos: Pos) -> Option<&crate::cell::Cell> {
         self.drawing_row(pos.row).and_then(|r| r.get(pos.col))
     }
@@ -195,6 +200,17 @@ impl Grid {
 
     pub fn scrollback_len(&self) -> usize {
         self.scrollback_len
+    }
+
+    pub fn retain_top_rows(&mut self, limit: usize) {
+        self.retain_top_rows = true;
+        self.set_scrollback_limit(limit);
+    }
+
+    pub fn clear_scrollback(&mut self) {
+        self.scrollback = std::collections::VecDeque::new();
+        self.scrollback_offset = 0;
+        self.discarded_rows = 0;
     }
 
     pub fn history_len(&self) -> usize { self.scrollback.len() }
@@ -223,9 +239,13 @@ impl Grid {
         if excess > 0 { self.scrollback.shrink_to_fit(); }
     }
 
-    pub fn write_contents(&self, contents: &mut String) {
+    pub fn write_contents<'a>(
+        &self,
+        contents: &mut String,
+        rows: impl Iterator<Item = &'a crate::row::Row>,
+    ) {
         let mut wrapping = false;
-        for row in self.visible_rows() {
+        for row in rows {
             row.write_contents(contents, 0, self.size.cols, wrapping);
             if !row.wrapped() {
                 contents.push('\n');
@@ -238,9 +258,10 @@ impl Grid {
         }
     }
 
-    pub fn write_contents_formatted(
+    pub fn write_contents_formatted<'a>(
         &self,
         contents: &mut Vec<u8>,
+        rows: impl Iterator<Item = &'a crate::row::Row>,
     ) -> crate::attrs::Attrs {
         crate::term::ClearAttrs::default().write_buf(contents);
         crate::term::ClearScreen::default().write_buf(contents);
@@ -248,7 +269,7 @@ impl Grid {
         let mut prev_attrs = crate::attrs::Attrs::default();
         let mut prev_pos = Pos::default();
         let mut wrapping = false;
-        for (i, row) in self.visible_rows().enumerate() {
+        for (i, row) in rows.enumerate() {
             // we limit the number of cols to a u16 (see Size), so
             // visible_rows() can never return more rows than will fit
             let i = i.try_into().unwrap();
@@ -275,18 +296,17 @@ impl Grid {
         prev_attrs
     }
 
-    pub fn write_contents_diff(
+    pub fn write_contents_diff<'a>(
         &self,
         contents: &mut Vec<u8>,
         prev: &Self,
         mut prev_attrs: crate::attrs::Attrs,
+        rows: impl Iterator<Item = (&'a crate::row::Row, &'a crate::row::Row)>,
     ) -> crate::attrs::Attrs {
         let mut prev_pos = prev.pos;
         let mut wrapping = false;
         let mut prev_wrapping = false;
-        for (i, (row, prev_row)) in
-            self.visible_rows().zip(prev.visible_rows()).enumerate()
-        {
+        for (i, (row, prev_row)) in rows.enumerate() {
             // we limit the number of cols to a u16 (see Size), so
             // visible_rows() can never return more rows than will fit
             let i = i.try_into().unwrap();
@@ -578,7 +598,10 @@ impl Grid {
         for _ in 0..(count.min(self.size.rows - self.pos.row)) {
             self.rows
                 .insert(usize::from(self.scroll_bottom) + 1, self.new_row());
-            self.rows.remove(usize::from(self.pos.row));
+            let removed = self.rows.remove(usize::from(self.pos.row));
+            if self.retain_top_rows && self.scroll_top == 0 && self.pos.row == 0 {
+                self.push_history(removed);
+            }
         }
     }
 
@@ -587,17 +610,23 @@ impl Grid {
             self.rows
                 .insert(usize::from(self.scroll_bottom) + 1, self.new_row());
             let removed = self.rows.remove(usize::from(self.scroll_top));
-            if self.scrollback_len > 0 && !self.scroll_region_active() {
-                self.scrollback.push_back(removed);
-                while self.scrollback.len() > self.scrollback_len {
-                    self.scrollback.pop_front();
-                    self.discarded_rows = self.discarded_rows.saturating_add(1);
-                }
-                if self.scrollback_offset > 0 {
-                    self.scrollback_offset =
-                        self.scrollback.len().min(self.scrollback_offset + 1);
-                }
+            if !self.scroll_region_active() || (self.retain_top_rows && self.scroll_top == 0) {
+                self.push_history(removed);
             }
+        }
+    }
+
+    fn push_history(&mut self, row: crate::row::Row) {
+        if self.scrollback_len == 0 {
+            return;
+        }
+        if self.scrollback.len() == self.scrollback_len {
+            self.scrollback.pop_front();
+            self.discarded_rows = self.discarded_rows.saturating_add(1);
+        }
+        self.scrollback.push_back(row);
+        if self.scrollback_offset > 0 {
+            self.scrollback_offset = self.scrollback.len().min(self.scrollback_offset + 1);
         }
     }
 

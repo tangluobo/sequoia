@@ -195,7 +195,7 @@ fn held_enter_submits_only_once_in_a_windows_local_terminal() -> anyhow::Result<
 }
 
 #[test]
-fn mouse_wheel_reaches_deep_history_after_a_real_shell_command() -> anyhow::Result<()> {
+fn mouse_wheel_browses_local_history_in_shell_and_alternate_screen() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -243,31 +243,52 @@ fn mouse_wheel_reaches_deep_history_after_a_real_shell_command() -> anyhow::Resu
         vec![egui::Event::PointerMoved(egui::pos2(200., 200.))],
     );
 
-    for (delta, reading_history) in [(8., true), (-16., false)] {
-        frame(
-            &mut tab,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Page,
-                delta: egui::vec2(0., delta),
-                phase: egui::TouchPhase::Move,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        // Let the wheel movement settle before checking the end position.
-        for _ in 0..12 {
-            frame(&mut tab, vec![]);
-        }
-        let Panel::Terminal { parser, view, .. } = &tab.panel else {
+    for alternate in [false, true] {
+        let Panel::Terminal { parser, view, .. } = &mut tab.panel else {
             unreachable!()
         };
-        let screen = parser.screen();
-        assert_eq!(view.paused_output, reading_history);
-        if reading_history {
-            assert!(screen.scrollback() > usize::from(screen.size().0));
-            assert!(!screen.contents().contains("scroll-row-160"));
-        } else {
-            assert_eq!(screen.scrollback(), 0);
-            assert!(screen.contents().contains("scroll-row-160"));
+        if alternate {
+            // Exercise the SSH input policy with a disposable local PTY.
+            view.ssh_options = Some(Box::default());
+            parser.enable_alternate_history();
+            parser.process(b"\x1b[?1049h\x1b[?1h\x1b[?1000h\x1b[?1006h\x1b[5;1Heditor-live");
+        }
+        let cursor = parser.screen().cursor_position();
+        frame(&mut tab, vec![]);
+        for (delta, reading_history) in [(8., true), (-16., false)] {
+            frame(
+                &mut tab,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Page,
+                    delta: egui::vec2(0., delta),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            // Let the wheel movement settle before checking the end position.
+            for _ in 0..12 {
+                frame(&mut tab, vec![]);
+            }
+            let Panel::Terminal { parser, view, .. } = &tab.panel else {
+                unreachable!()
+            };
+            let screen = parser.screen();
+            assert_eq!(view.paused_output, reading_history);
+            assert_eq!(screen.alternate_screen(), alternate);
+            assert_eq!(screen.cursor_position(), cursor);
+            let live = if alternate {
+                "editor-live"
+            } else {
+                "scroll-row-160"
+            };
+            if reading_history {
+                assert!(screen.scrollback() > usize::from(screen.size().0));
+                assert!(screen.contents().contains("scroll-row-1"));
+                assert!(!screen.contents().contains(live));
+            } else {
+                assert_eq!(screen.scrollback(), 0);
+                assert!(screen.contents().contains(live));
+            }
         }
     }
     if let Panel::Terminal { session, .. } = tab.panel {

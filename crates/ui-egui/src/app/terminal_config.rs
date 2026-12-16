@@ -100,6 +100,7 @@ pub(super) fn apply_runtime(tab: &mut Tab, global: &SettingsState) {
             options.terminal_type = active.terminal_type;
         }
         parser.enable_emulation();
+        parser.enable_alternate_history();
         if let Some((rows, cols)) = options.terminal_type.fixed_size() {
             parser.set_size(rows, cols);
         }

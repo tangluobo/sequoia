@@ -33,6 +33,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn alternate_history_browses_cached_shell_and_editor_rows() {
+        let mut parser = vt100::Parser::new(3, 24, 8);
+        parser.enable_alternate_history();
+        parser.process(b"shell 1\r\nshell 2\r\nshell 3\r\nshell 4\r\n");
+        let shell = parser.screen().contents();
+        parser.process(b"\x1b[?1049hfirst\r\nsecond\r\nstatus\x1b[1;2r\x1b[H\x1b[M\x1b[2;1Hthird");
+        let cursor = parser.screen().cursor_position();
+        assert_eq!(parser.screen().contents(), "second\nthird\nstatus");
+
+        parser.set_scrollback(1);
+        assert_eq!(parser.screen().contents(), "first\nsecond\nthird");
+        parser.set_scrollback(usize::MAX);
+        assert_eq!(parser.screen().contents(), "shell 1\nshell 2\nshell 3");
+        assert_eq!(parser.screen().cursor_position(), cursor);
+        assert!(parser.screen().alternate_screen());
+
+        parser.process(b"\x1b[H\x1b[M\x1b[2;1Hfourth");
+        assert_eq!(parser.screen().contents(), "shell 1\nshell 2\nshell 3");
+        parser.set_scrollback(0);
+        assert_eq!(parser.screen().contents(), "third\nfourth\nstatus");
+        parser.process(b"\x1b[?1049l");
+        assert_eq!(parser.screen().contents(), shell);
+        parser.process(b"\x1b[?1049hnew editor");
+        assert_eq!(parser.screen().contents(), "new editor");
+        assert_eq!(parser.screen().history_len(), 4);
+    }
+
+    #[test]
+    fn alternate_history_joins_the_shell_prompt_without_viewport_padding() {
+        let mut parser = vt100::Parser::new(24, 40, 100);
+        parser.enable_alternate_history();
+        parser.process(b"earlier output\r\n\r\n$ vi notes\r\n   ");
+        let shell = parser.screen().contents();
+        parser.process(b"\x1b[?1049heditor first line\r\neditor second line");
+        let cursor = parser.screen().cursor_position();
+
+        assert_eq!(parser.screen().history_len(), 3);
+        parser.set_scrollback(1);
+        assert_eq!(
+            parser.screen().contents(),
+            "$ vi notes\neditor first line\neditor second line"
+        );
+
+        parser.set_scrollback(usize::MAX);
+        parser.set_size(28, 40);
+        assert_eq!(
+            parser.screen().contents(),
+            "earlier output\n\n$ vi notes\neditor first line\neditor second line"
+        );
+        assert_eq!(parser.screen().cursor_position(), cursor);
+        parser.process(b"\x1b[?1049l");
+        assert_eq!(parser.screen().contents(), shell);
+    }
+
+    #[test]
     fn reconnect_discards_the_old_editor_screen_and_parser_state() {
         let mut parser = vt100::Parser::new(48, 174, 30);
         let mut view = TerminalViewState {

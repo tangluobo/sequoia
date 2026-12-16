@@ -37,6 +37,12 @@ impl Parser {
         self.screen.enable_emulation();
     }
 
+    /// Keep locally scrolled alternate rows and let the viewport reach the
+    /// primary screen's history while the alternate screen is active.
+    pub fn enable_alternate_history(&mut self) {
+        self.screen.enable_alternate_history();
+    }
+
     /// Set the height of a terminal row in physical pixels for inline rasters.
     pub fn set_cell_pixel_height(&mut self, height: u16) {
         self.screen.cell_pixel_height = height.max(1);
