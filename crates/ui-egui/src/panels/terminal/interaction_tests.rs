@@ -84,7 +84,14 @@ fn held_enter_submits_only_once_in_a_windows_local_terminal() -> anyhow::Result<
     if let Panel::Terminal { session, .. } = &tab.panel {
         session.write("prompt REPEAT_FIXTURE$G$S\r")?;
     }
-    wait(&mut tab, "REPEAT_FIXTURE>");
+    let prompt = "REPEAT_FIXTURE>";
+    let prompt_count = |contents: &str| {
+        contents
+            .lines()
+            .filter(|line| line.starts_with(prompt))
+            .count()
+    };
+    wait(&mut tab, prompt);
 
     let ctx = egui::Context::default();
     let mut icons = crate::icons::Icons::default();
@@ -133,13 +140,36 @@ fn held_enter_submits_only_once_in_a_windows_local_terminal() -> anyhow::Result<
         vec![Event::WindowFocused(true), key(Key::Enter, true, true)],
         true,
     );
+    wait_until(&mut tab, "first command output and prompt", |contents| {
+        contents.lines().any(|line| line == "tomato-repeat-first")
+            && contents.trim_end().ends_with(prompt)
+    });
     frame(
         &mut tab,
         vec![
             key(Key::Enter, false, false),
             key(Key::Enter, true, false),
             key(Key::Enter, false, false),
-            Event::Text("echo tomato-repeat-secondXX".into()),
+        ],
+        true,
+    );
+    // Wait for cmd to open a new input line after submitting the empty command.
+    wait_until(&mut tab, "prompt after the empty command", |contents| {
+        prompt_count(contents) >= 3 && contents.trim_end().ends_with(prompt)
+    });
+    frame(
+        &mut tab,
+        vec![Event::Text("echo tomato-repeat-secondXX".into())],
+        true,
+    );
+    wait_until(&mut tab, "second command echo", |contents| {
+        contents
+            .trim_end()
+            .ends_with("REPEAT_FIXTURE> echo tomato-repeat-secondXX")
+    });
+    frame(
+        &mut tab,
+        vec![
             key(Key::Backspace, true, false),
             key(Key::Backspace, true, true),
             key(Key::Backspace, false, false),
@@ -149,7 +179,7 @@ fn held_enter_submits_only_once_in_a_windows_local_terminal() -> anyhow::Result<
     );
     wait_until(&mut tab, "second command output and prompt", |contents| {
         contents.lines().any(|line| line == "tomato-repeat-second")
-            && contents.trim_end().ends_with("REPEAT_FIXTURE>")
+            && contents.trim_end().ends_with(prompt)
     });
     let Panel::Terminal {
         parser, session, ..
@@ -159,14 +189,7 @@ fn held_enter_submits_only_once_in_a_windows_local_terminal() -> anyhow::Result<
     };
     let contents = parser.screen().contents();
     assert!(contents.lines().any(|line| line == "tomato-repeat-first"));
-    assert_eq!(
-        contents
-            .lines()
-            .filter(|line| line.starts_with("REPEAT_FIXTURE>"))
-            .count(),
-        4,
-        "{contents}"
-    );
+    assert_eq!(prompt_count(&contents), 4, "{contents}");
     runtime.block_on(session.shutdown());
     Ok(())
 }
