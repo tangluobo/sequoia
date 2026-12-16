@@ -71,7 +71,7 @@ SQL 补全的候选规则放在 core/sql_completion，数据库目录采集放�
 
 SSH 通过 Tokio task 驱动，有界通道和输出通知连接界面；关闭标签同时中止任务并 shutdown socket。RDP 的 Windows 剪贴板持有线程绑定窗口，因此会话 future 保留在 GUI 线程，网络就绪经 waker 请求重绘；未选中的标签同样轮询会话，空闲时不固定频率刷新。图像仅保留最新帧，协议实现和输入绘制分别位于 services 与 UI。详见 `remote-protocols.md`。
 
-SQLite 的表分页、生成列、默认值、NULL/文本区别、二进制、无主键重复行更新、冲突/约束整批回滚、SQL 回读、TSV 暂存及跨标签会话生命周期有本地测试。GitHub Actions 启动专用 MySQL/PostgreSQL 服务进行类型与事务集成测试；本地也已通过 scripts/qa/isolated-databases.ps1 的隔离回环夹具验证，记录和版本边界见 migration.md。测试不使用旧配置中的服务器。
+SQLite 的表分页、生成列、默认值、NULL/文本区别、二进制、无主键重复行更新、冲突/约束整批回滚、SQL 回读、TSV 暂存及跨标签会话生命周期有本地测试。MySQL 和 PostgreSQL 的类型与事务测试使用 `scripts/qa/isolated-databases.ps1` 管理的本地回环夹具，记录和版本边界见 `migration.md`。
 
 错误由 `anyhow::Result` 传播到界面状态或 CLI 非零退出码；不把网络错误转换成模拟成功数据。配置验证检查重复 ID、父目录缺失与父子环。导入先在副本上构造和验证，成功后才替换内存状态。
 

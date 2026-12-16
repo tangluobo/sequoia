@@ -1,5 +1,9 @@
 # Release signing and packaging
 
+## Publishing a version
+
+Push a `v*` version tag or run `Release` manually from the default branch with the release version. The workflow builds and publishes the official GitHub Release. It runs a CLI self-check on the release binaries and verifies the packages and their checksums before upload. Run workspace regression tests separately before releasing.
+
 ## macOS signing and notarization
 
 To publish Apple notarized macOS packages, configure a Developer ID Application certificate and an App Store Connect API key in these repository or organization GitHub Actions secrets:

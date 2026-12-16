@@ -62,7 +62,7 @@ GPU 着色与 CPU 兼容路径使用同样的有限范围 BT.601；根据渲染�
 
 所有窗口数字都是程序 GPU 上传 / 更新，不是物理屏幕扫描帧率或真实 Android 端到端延迟。未访问保存的主机。真实 Android / USB 设备的互通与长期性能、跨窗口共享编码会话仍待验收；未声称完整 ADB 或全应用逐状态视觉对等。
 
-GitHub Actions 已加入 NASM 和原生视频 / I420 / 输入 / 回退夹具步骤，远端 CI 尚未运行。许可证在 `docs/third-party/openh264-NOTICES.txt` 及 `crates/services/assets/adb/`，打包脚本会收集。
+GitHub Actions 在 x64 发布构建中安装 NASM。原生视频、I420、输入和回退夹具可在本地运行。打包脚本从 `docs/third-party/openh264-NOTICES.txt` 及 `crates/services/assets/adb/` 收集许可证。
 
 ## 优化发布成品
 
