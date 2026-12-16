@@ -112,6 +112,22 @@ pub(super) fn imported_action(
     find(key).or_else(|| physical.and_then(find))
 }
 
+pub(super) fn backspace_char(
+    ssh_options: Option<&tomato_core::ssh_terminal::Options>,
+    windows_local: bool,
+    ctrl: bool,
+) -> char {
+    if let Some(options) = ssh_options {
+        return char::from(options.backspace.byte());
+    }
+    // ConPTY can interpret BS as Ctrl+Backspace. DEL is its plain Backspace.
+    if windows_local && !ctrl {
+        '\x7f'
+    } else {
+        '\x08'
+    }
+}
+
 pub(super) fn profile_key(
     key: egui::Key,
     modifiers: egui::Modifiers,

@@ -460,6 +460,7 @@ pub(super) fn render(
         let events = ui.input(|i| i.events.clone());
         let control_copy = input::has_control_key(&events, egui::Key::C);
         let control_paste = input::has_control_key(&events, egui::Key::V);
+        let windows_local = cfg!(windows) && connection.kind() == "LOCAL_TERMINAL";
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
             if view.composition.is_empty()
@@ -597,13 +598,9 @@ pub(super) fn render(
                     after_chars,
                 }) => Some(format!(
                     "{}{}",
-                    char::from(
-                        view.ssh_options
-                            .as_ref()
-                            .map_or(8, |options| options.backspace.byte())
-                    )
-                    .to_string()
-                    .repeat(before_chars.min(1024)),
+                    input::backspace_char(view.ssh_options.as_deref(), windows_local, false)
+                        .to_string()
+                        .repeat(before_chars.min(1024)),
                     "\u{1b}[3~".repeat(after_chars.min(1024))
                 )),
                 egui::Event::Key { .. } if !view.composition.is_empty() => None,
@@ -650,18 +647,23 @@ pub(super) fn render(
                     pressed: true,
                     repeat: true,
                     ..
-                } if cfg!(windows) && connection.kind() == "LOCAL_TERMINAL" => {
+                } if windows_local => {
                     // A held Enter would submit repeatedly as soon as the local shell returns.
                     None
                 }
                 egui::Event::Key {
                     key: egui::Key::Backspace,
                     pressed: true,
+                    modifiers,
                     ..
-                } if view.ssh_options.is_some() => view
-                    .ssh_options
-                    .as_ref()
-                    .map(|options| char::from(options.backspace.byte()).to_string()),
+                } => Some(
+                    input::backspace_char(
+                        view.ssh_options.as_deref(),
+                        windows_local,
+                        modifiers.ctrl,
+                    )
+                    .to_string(),
+                ),
                 egui::Event::Key {
                     key: egui::Key::Tab,
                     pressed: true,

@@ -173,10 +173,19 @@ fn held_enter_submits_only_once_in_a_windows_local_terminal() -> anyhow::Result<
             key(Key::Backspace, true, false),
             key(Key::Backspace, true, true),
             key(Key::Backspace, false, false),
-            key(Key::Enter, true, false),
         ],
         true,
     );
+    wait_until(
+        &mut tab,
+        "second command after repeating Backspace",
+        |contents| {
+            contents
+                .trim_end()
+                .ends_with("REPEAT_FIXTURE> echo tomato-repeat-second")
+        },
+    );
+    frame(&mut tab, vec![key(Key::Enter, true, false)], true);
     wait_until(&mut tab, "second command output and prompt", |contents| {
         contents.lines().any(|line| line == "tomato-repeat-second")
             && contents.trim_end().ends_with(prompt)
