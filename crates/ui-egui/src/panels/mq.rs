@@ -105,7 +105,6 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
                         ui.label(format!("Topic: {}", view.topic));
                     }
                 }
-                ui.label(&view.status);
             });
             ui.separator();
         }

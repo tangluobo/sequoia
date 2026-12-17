@@ -70,6 +70,64 @@ impl Fixture {
 }
 
 #[test]
+fn standalone_file_errors_appear_once_in_the_footer_without_moving_the_path_bar()
+-> anyhow::Result<()> {
+    use tomato_services::terminal::Status;
+
+    let mut fixture = Fixture::new()?;
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000., 700.));
+    let error = "测试文件连接已断开";
+    for index in 0..fixture.app.tabs.len() {
+        let render = |app: &mut TomatoApp| {
+            let mut output = fixture.context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| {
+                    if app.render_file_documents(ui, index).is_none() {
+                        crate::panels::render(ui, &mut app.tabs[index], &mut app.icons);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let path_y = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "/current" => {
+                        Some(text.pos.y)
+                    }
+                    _ => None,
+                })
+                .expect("path bar")
+        };
+        let before = path_y(&render(&mut fixture.app));
+        let tab = &mut fixture.app.tabs[index];
+        tab.error = Some(error.into());
+        if let Panel::Terminal { view, .. } = &mut tab.panel {
+            view.ssh.as_mut().unwrap().file_status = Status::Failed(error.into());
+        }
+        let failed = render(&mut fixture.app);
+        assert_eq!(path_y(&failed), before);
+        let notices: Vec<_> = failed
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.contains(error) => Some(text.pos.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0] >= bounds.bottom() - 30.);
+    }
+    Ok(())
+}
+
+#[test]
 fn standalone_file_menu_targets_inactive_tab_refreshes_current_directory_and_opens_session()
 -> anyhow::Result<()> {
     let mut f = Fixture::new()?;

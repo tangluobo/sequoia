@@ -102,13 +102,23 @@ pub(super) fn render(
     workspace: &mut Workspace,
     connection: &tomato_core::Connection,
     icons: &mut crate::icons::Icons,
+    error: Option<&str>,
 ) -> Option<Intent> {
     let mut intent = None;
     let file_page = workspace.standalone == Some(Section::Files);
-    let content = if file_page {
+    let footer_height = match workspace.standalone {
+        Some(Section::Files) => 27.,
+        Some(Section::Storage | Section::Ports) | None => 0.,
+        Some(_) if workspace.inspector_id.is_some() => 0.,
+        Some(_) => super::super::status::HEIGHT,
+    };
+    let content = if footer_height > 0. {
         egui::Rect::from_min_max(
             rect.min,
-            egui::pos2(rect.right(), (rect.bottom() - 27.).max(rect.top())),
+            egui::pos2(
+                rect.right(),
+                (rect.bottom() - footer_height).max(rect.top()),
+            ),
         )
     } else {
         rect
@@ -118,16 +128,16 @@ pub(super) fn render(
     child.painter().rect_filled(rect, 0, Color32::WHITE);
     let external_toolbar = workspace.external_file_toolbar;
     if workspace.inspector_id.is_some() {
-        inspect::render(&mut child, workspace, icons);
+        inspect::render(&mut child, workspace, icons, error);
         return intent;
     }
     if workspace.standalone == Some(Section::Storage) {
-        storage::render(&mut child, workspace);
+        storage::render(&mut child, workspace, error);
         dialogs::render(&mut child, workspace);
         return intent;
     }
     if workspace.standalone == Some(Section::Ports) {
-        intent = ports::render(&mut child, workspace, connection, icons);
+        intent = ports::render(&mut child, workspace, connection, icons, error);
         dialogs::render(&mut child, workspace);
         return intent;
     }
@@ -204,9 +214,6 @@ pub(super) fn render(
                                                         .refresh = true;
                                                 }
                                             }
-                                            if workspace.busy(section) {
-                                                ui.spinner();
-                                            }
                                         },
                                     );
                                 });
@@ -230,16 +237,6 @@ pub(super) fn render(
                     {
                         ui.add_space((182. - (ui.cursor().min.y - panel_top)).max(0.));
                     }
-                    if let Some(pane) = workspace.panes.get(&section)
-                        && !file_page
-                        && (section != Section::Monitor || !pane.status.starts_with("共 "))
-                    {
-                        ui.label(
-                            RichText::new(&pane.status)
-                                .size(11.)
-                                .color(Color32::from_gray(90)),
-                        );
-                    }
                     if !file_page {
                         ui.separator();
                     }
@@ -247,15 +244,52 @@ pub(super) fn render(
             }
         });
     workspace.external_file_toolbar = external_toolbar;
-    if file_page {
+    if let Some(section) = workspace.standalone {
         let footer = egui::Rect::from_min_max(egui::pos2(rect.left(), content.bottom()), rect.max);
-        file_footer(ui, footer, workspace, connection, None);
+        if file_page {
+            file_footer(ui, footer, workspace, connection, error);
+        } else {
+            super::super::status::paint(
+                ui,
+                footer,
+                error.unwrap_or_else(|| section_status(workspace, section)),
+                error.is_some(),
+            );
+        }
     }
     dialogs::render(ui, workspace);
     if std::mem::take(&mut workspace.reconnect_requested) {
         intent = Some(Intent::ReconnectTerminal);
     }
     intent
+}
+
+fn section_status(workspace: &Workspace, section: Section) -> &str {
+    workspace
+        .panes
+        .get(&section)
+        .map(|pane| pane.status.as_str())
+        .filter(|status| !status.is_empty())
+        .unwrap_or_else(|| {
+            if workspace.busy(section) {
+                "正在读取…"
+            } else {
+                "就绪"
+            }
+        })
+}
+
+pub(super) fn sidebar_status(workspace: &Workspace) -> String {
+    TOOLBAR_SECTIONS
+        .into_iter()
+        .filter(|section| workspace.visible.contains(section))
+        .filter_map(|section| {
+            let status = section_status(workspace, section);
+            (!status.starts_with("共 ") && status != "就绪")
+                .then(|| format!("{}：{status}", section.label()))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 pub(crate) fn file_header(
     ui: &mut Ui,
@@ -270,23 +304,9 @@ pub(crate) fn file_footer(
     footer: egui::Rect,
     workspace: &mut Workspace,
     connection: &tomato_core::Connection,
-    save_error: Option<&str>,
+    error: Option<&str>,
 ) {
-    if let Some(error) = save_error {
-        crate::panels::editor::save_error_footer(ui, footer, error);
-        return;
-    }
-    ui.painter().rect_filled(footer, 0, Color32::from_gray(248));
-    ui.painter().hline(
-        footer.x_range(),
-        footer.top(),
-        egui::Stroke::new(1., Color32::from_gray(221)),
-    );
-    let label = workspace
-        .panes
-        .get(&Section::Files)
-        .map(|p| p.status.as_str())
-        .unwrap_or("就绪");
+    super::super::status::background(ui, footer);
     let mut x = footer.left() + 10.;
     if matches!(connection.kind(), "FTP" | "SFTP") {
         let ready = workspace.file_status == tomato_services::terminal::Status::Ready;
@@ -301,11 +321,16 @@ pub(crate) fn file_footer(
         );
         x += 18.;
     }
-    let text = match &workspace.file_status {
-        tomato_services::terminal::Status::Connecting => "连接中...",
-        tomato_services::terminal::Status::Failed(e) => e,
-        _ => label,
-    };
+    let error = error.or(match &workspace.file_status {
+        Status::Failed(error) => Some(error.as_str()),
+        _ => None,
+    });
+    let text = error.unwrap_or_else(|| match &workspace.file_status {
+        Status::Connecting => "连接中...",
+        Status::Authentication { .. } => "等待认证",
+        Status::Exited => "连接已断开",
+        _ => section_status(workspace, Section::Files),
+    });
     let text = if matches!(connection.kind(), "FTP" | "SFTP") {
         format!(
             "{text}   |   {} ({}@{}:{})",
@@ -317,12 +342,11 @@ pub(crate) fn file_footer(
     } else {
         text.to_owned()
     };
-    ui.painter().with_clip_rect(footer).text(
-        egui::pos2(x, footer.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(11.),
-        Color32::from_gray(51),
+    super::super::status::text(
+        ui,
+        egui::Rect::from_min_max(egui::pos2(x, footer.top()), footer.max - egui::vec2(8., 0.)),
+        &text,
+        error.is_some(),
     );
 }
 pub(crate) fn file_dialogs(ui: &mut Ui, workspace: &mut Workspace) {

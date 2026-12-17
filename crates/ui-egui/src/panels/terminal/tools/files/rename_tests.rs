@@ -68,7 +68,14 @@ impl Browser {
             },
             |ui| {
                 let rect = ui.max_rect();
-                super::super::render(ui, rect, &mut self.view, &self.connection, &mut self.icons);
+                super::super::render(
+                    ui,
+                    rect,
+                    &mut self.view,
+                    &self.connection,
+                    &mut self.icons,
+                    None,
+                );
             },
         );
         output.textures_delta.clear();

@@ -8,7 +8,23 @@ pub(super) fn chrome(
     status: &Status,
     name: &str,
     size: [u16; 2],
+    error: Option<&str>,
 ) -> (egui::Rect, bool, bool) {
+    let text = match status {
+        Status::Connecting | Status::PasswordRequired => format!(
+            "正在连接 {}:{}…",
+            connection.text("host"),
+            tomato_services::remote_desktop::vnc_port(connection)
+        ),
+        Status::Ready => format!("已连接 · {name} · {}×{}", size[0], size[1]),
+        Status::Closed => "已断开".into(),
+        Status::Failed(message) => format!("连接失败：{message}"),
+    };
+    crate::panels::status::bottom(
+        ui,
+        error.unwrap_or(&text),
+        error.is_some() || matches!(status, Status::Failed(_)),
+    );
     let mut reconnect = false;
     let mut disconnect = false;
     egui::Frame::new()
@@ -19,41 +35,6 @@ pub(super) fn chrome(
             ui.spacing_mut().button_padding = egui::vec2(6., 2.);
             ui.spacing_mut().interact_size.y = 23.;
             ui.horizontal(|ui| {
-                let text = match status {
-                    Status::Connecting | Status::PasswordRequired => format!(
-                        "正在连接 {}:{}…",
-                        connection.text("host"),
-                        tomato_services::remote_desktop::vnc_port(connection)
-                    ),
-                    Status::Ready => format!("已连接 · {name} · {}×{}", size[0], size[1]),
-                    Status::Closed => if name.is_empty() {
-                        "已断开"
-                    } else {
-                        "连接已断开"
-                    }
-                    .into(),
-                    Status::Failed(message) => format!("连接失败：{message}"),
-                };
-                let width = ui
-                    .painter()
-                    .layout_no_wrap(
-                        text.clone(),
-                        egui::FontId::proportional(13.),
-                        Color32::from_gray(85),
-                    )
-                    .size()
-                    .x
-                    + 8.;
-                let width = width.min((ui.available_width() - 225.).max(60.));
-                ui.add_sized(
-                    [width, 23.],
-                    egui::Label::new(RichText::new(text).size(13.).color(Color32::from_gray(85)))
-                        .truncate(),
-                )
-                .on_hover_text(match status {
-                    Status::Failed(message) => message.as_str(),
-                    _ => name,
-                });
                 reconnect = ui
                     .add_enabled(
                         !matches!(status, Status::Connecting | Status::PasswordRequired),

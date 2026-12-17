@@ -39,6 +39,7 @@ pub(super) fn render(
             .max(0.) as usize
             * columns)
             .min(indices.len());
+        let hover = EntryHover::new(ui, pane);
         for (display, &index) in indices.iter().enumerate().take(last).skip(first) {
             let entry = &pane.entries[index];
             let rect = tile(display);
@@ -53,6 +54,7 @@ pub(super) fn render(
                 },
             );
             super::export::observe(ui, entry, &response);
+            let hovered = !editing && hover.is_over(&response);
             if !editing {
                 if pane.selected.contains(&index) {
                     ui.painter().rect(
@@ -62,15 +64,13 @@ pub(super) fn render(
                         egui::Stroke::new(1., Color32::from_rgb(51, 153, 255)),
                         egui::StrokeKind::Inside,
                     );
-                } else if response.hover_pos().is_some() {
+                } else if hovered {
                     ui.painter().rect_filled(rect, 6, crate::theme::TREE_HOVER);
                 }
             }
-            let response = if editing {
-                response
-            } else {
-                response.on_hover_cursor(egui::CursorIcon::PointingHand)
-            };
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             let icon_rect = egui::Rect::from_center_size(
                 rect.center_top() + egui::vec2(0., 30.),
                 egui::vec2(48., 48.),

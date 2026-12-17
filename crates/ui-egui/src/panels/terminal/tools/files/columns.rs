@@ -200,6 +200,7 @@ pub(super) fn render(
                     } else {
                         &pane.columns[column].1
                     };
+                    let hover = EntryHover::new(ui, pane);
                     let mut rename_rect = None;
                     for (display, &index) in indices.iter().enumerate().take(last).skip(first) {
                         let entry = &entries[index];
@@ -220,7 +221,7 @@ pub(super) fn render(
                         if !editing
                             && (current && pane.selected.contains(&index)
                                 || pane.column_selected.as_deref() == Some(&entry.path)
-                                || response.hovered())
+                                || hover.is_over(&response))
                         {
                             ui.painter()
                                 .rect_filled(row, 0, crate::theme::TREE_SELECTED);

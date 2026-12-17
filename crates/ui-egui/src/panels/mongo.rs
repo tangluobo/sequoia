@@ -75,7 +75,12 @@ fn render_inner(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
         .resizable(false)
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            ui.label(&view.status);
+            super::status::text(
+                ui,
+                ui.max_rect(),
+                tab.error.as_deref().unwrap_or(&view.status),
+                tab.error.is_some(),
+            );
         });
     let (tabs, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.), egui::Sense::hover());

@@ -321,9 +321,6 @@ pub(super) fn render(
     if let Some(action) = authorization_dialog(ui, view) {
         return Some(command(action));
     }
-    if !view.status.is_empty() {
-        ui.label(&view.status);
-    }
     save.map(|(config, system, apply)| {
         command(Action::Save {
             previous: Box::new(snapshot.as_ref().clone()),

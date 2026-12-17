@@ -186,17 +186,22 @@ impl Install {
         }
     }
 
+    pub(crate) fn feedback_text(&self) -> Option<(String, bool)> {
+        Some(match self.feedback.as_ref()? {
+            Feedback::Picking => ("请选择 APK…".into(), false),
+            Feedback::Installing(name) => (format!("正在安装 {name}…"), false),
+            Feedback::Installed(name) => (format!("已安装 {name}"), false),
+            Feedback::Failed(error) => (error.clone(), true),
+        })
+    }
+
     pub(crate) fn show_feedback(&self, ui: &mut Ui) {
-        let (text, color) = match &self.feedback {
-            Some(Feedback::Picking) => ("请选择 APK…".into(), None),
-            Some(Feedback::Installing(name)) => (format!("正在安装 {name}…"), None),
-            Some(Feedback::Installed(name)) => (format!("已安装 {name}"), None),
-            Some(Feedback::Failed(error)) => (error.clone(), Some(Color32::DARK_RED)),
-            None => return,
+        let Some((text, error)) = self.feedback_text() else {
+            return;
         };
         let mut label = egui::RichText::new(&text).size(12.);
-        if let Some(color) = color {
-            label = label.color(color);
+        if error {
+            label = label.color(Color32::DARK_RED);
         }
         ui.add(egui::Label::new(label).truncate())
             .on_hover_text(text);

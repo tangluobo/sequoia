@@ -11,6 +11,7 @@ pub(super) fn render(
     ui: &mut Ui,
     tool: &mut ToolState,
     busy: bool,
+    error: Option<&str>,
     icons: &mut crate::icons::Icons,
 ) -> Option<Intent> {
     let view = tool.trae.get_or_insert_with(Default::default);
@@ -22,6 +23,9 @@ pub(super) fn render(
         })
     };
     let Some(snapshot) = view.snapshot.clone() else {
+        if let Some(message) = error.or_else(|| busy.then_some("正在读取会话配置")) {
+            super::status::bottom(ui, message, error.is_some());
+        }
         ui.heading("Trae 会话管理");
         if !busy && (view.status.is_empty() || ui.button("重新加载").clicked()) {
             view.status = "正在读取会话配置".into();
@@ -54,13 +58,18 @@ pub(super) fn render(
                 });
             });
         });
-    if now < view.status_until && !view.status.is_empty() {
+    if let Some(message) = error
+        .or_else(|| {
+            (now < view.status_until && !view.status.is_empty()).then_some(view.status.as_str())
+        })
+        .or_else(|| (!view.task_status.is_empty()).then_some(view.task_status.as_str()))
+    {
         egui::Panel::bottom(ui.id().with("trae-status"))
             .exact_size(34.)
             .resizable(false)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                ui.label(&view.status);
+                super::status::text(ui, ui.max_rect(), message, error.is_some());
             });
     }
     let modal = view.dialog.is_some();
@@ -345,9 +354,6 @@ pub(super) fn render(
                     );
                 }
             });
-            if !view.task_status.is_empty() {
-                ui.label(&view.task_status);
-            }
             ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show_viewport(ui, |ui, viewport| {

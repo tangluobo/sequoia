@@ -63,7 +63,7 @@ fn frame_width(
             ..Default::default()
         },
         |ui| {
-            render(ui, w);
+            render(ui, w, None);
             dialogs::render(ui, w);
         },
     );

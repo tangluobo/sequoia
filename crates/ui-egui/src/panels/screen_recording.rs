@@ -7,10 +7,56 @@ use tomato_services::{
     screen_recording::{Phase, Request, Target},
 };
 
-pub(super) fn render(ui: &mut Ui, state: &mut State, busy: bool) -> Option<Intent> {
+pub(super) fn render(
+    ui: &mut Ui,
+    state: &mut State,
+    busy: bool,
+    error: Option<&str>,
+) -> Option<Intent> {
     state.poll_directories();
     if !busy {
         state.control = None;
+    }
+    let progress_label = match state.control.as_ref().map(|control| control.phase()) {
+        Some(Phase::Preparing) => {
+            if state
+                .sources
+                .as_ref()
+                .is_some_and(|sources| sources.system_picker)
+            {
+                if state
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| control.stopping())
+                {
+                    "请关闭系统录制来源选择弹窗".into()
+                } else {
+                    "请在系统弹窗选择窗口或屏幕".into()
+                }
+            } else {
+                "正在获取录制画面…".into()
+            }
+        }
+        Some(Phase::Recording(timer)) => format!(
+            "{}  {}",
+            if timer.paused() {
+                "已暂停"
+            } else {
+                "录制中"
+            },
+            clock(timer.elapsed().as_secs())
+        ),
+        Some(Phase::Finalizing) => "正在保存 MP4…".into(),
+        None if busy => "正在读取或保存设置…".into(),
+        None => String::new(),
+    };
+    let error = error.or(state.shortcut_error.as_deref());
+    if let Some(message) = error
+        .or_else(|| (!progress_label.is_empty()).then_some(progress_label.as_str()))
+        .or(state.notice)
+        .or_else(|| state.shortcuts_pending().then_some("正在等待系统注册"))
+    {
+        super::status::bottom(ui, message, error.is_some());
     }
     let mut action = None;
     if !busy && !state.requested_settings {
@@ -86,9 +132,6 @@ pub(super) fn render(ui: &mut Ui, state: &mut State, busy: bool) -> Option<Inten
                         });
                     }
                 }
-                if let Some(notice) = state.notice {
-                    ui.label(notice);
-                }
             });
             ui.horizontal_wrapped(|ui| {
                 let mut enabled = state.has_shortcuts();
@@ -98,13 +141,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut State, busy: bool) -> Option<Inten
                 for label in state.shortcut_labels() {
                     ui.label(label);
                 }
-                if state.shortcuts_pending() {
-                    ui.label("正在等待系统注册");
-                }
             });
-            if let Some(error) = &state.shortcut_error {
-                ui.colored_label(egui::Color32::DARK_RED, error);
-            }
             if let Some(recording) = &state.recording {
                 card(ui, |ui| {
                     ui.strong(format!(
@@ -155,26 +192,10 @@ fn card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 
 fn progress(ui: &mut Ui, state: &State) {
     let Some(control) = &state.control else {
-        ui.spinner();
-        ui.label("正在读取或保存设置…");
         return;
     };
     match control.phase() {
         Phase::Preparing => {
-            ui.spinner();
-            if state
-                .sources
-                .as_ref()
-                .is_some_and(|sources| sources.system_picker)
-            {
-                ui.label(if control.stopping() {
-                    "请关闭系统录制来源选择弹窗"
-                } else {
-                    "请在系统弹窗选择窗口或屏幕"
-                });
-            } else {
-                ui.label("正在获取录制画面…");
-            }
             if ui
                 .add_enabled(!control.stopping(), egui::Button::new("取消"))
                 .clicked()
@@ -184,18 +205,6 @@ fn progress(ui: &mut Ui, state: &State) {
         }
         Phase::Recording(timer) => {
             let paused = timer.paused();
-            ui.colored_label(
-                if paused {
-                    egui::Color32::from_rgb(154, 97, 24)
-                } else {
-                    egui::Color32::DARK_RED
-                },
-                format!(
-                    "{}  {}",
-                    if paused { "已暂停" } else { "录制中" },
-                    clock(timer.elapsed().as_secs())
-                ),
-            );
             if ui
                 .add_enabled(
                     !control.stopping(),
@@ -219,10 +228,7 @@ fn progress(ui: &mut Ui, state: &State) {
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
         }
-        Phase::Finalizing => {
-            ui.spinner();
-            ui.label("正在保存 MP4…");
-        }
+        Phase::Finalizing => {}
     }
 }
 

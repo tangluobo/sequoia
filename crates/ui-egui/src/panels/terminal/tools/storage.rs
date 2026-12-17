@@ -6,7 +6,7 @@ mod input;
 #[cfg(test)]
 mod tests;
 mod tree;
-pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace) {
+pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace, error: Option<&str>) {
     notice(ui, workspace);
     ui.painter()
         .rect_filled(ui.max_rect(), 0, Color32::from_gray(244));
@@ -70,10 +70,7 @@ pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace) {
         crate::theme::java_font(11.),
         Color32::from_gray(102),
     );
-    let status = workspace
-        .panes
-        .get(&Section::Storage)
-        .map_or("就绪", |p| p.status.as_str());
+    let status = error.unwrap_or_else(|| section_status(workspace, Section::Storage));
     ui.painter().with_clip_rect(footer).text(
         footer.left_center() + egui::vec2(2., 3.),
         egui::Align2::LEFT_CENTER,
@@ -81,6 +78,8 @@ pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace) {
         crate::theme::java_font(12.),
         Color32::from_gray(51),
     );
+    ui.interact(footer, ui.id().with("storage-status"), egui::Sense::hover())
+        .on_hover_text(status);
     if let Some(kind) = action {
         workspace.dialog = Some(draft(workspace, kind));
     }

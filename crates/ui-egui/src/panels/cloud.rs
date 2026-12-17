@@ -60,7 +60,6 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
             if button(ui, "刷新", false).clicked() {
                 action = view.action();
             }
-            ui.label(&view.status);
         });
         ui.separator();
         match &view.page {
@@ -192,9 +191,6 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
             }
         }
     });
-    if tab.busy {
-        ui.spinner();
-    }
     record_dialog(ui.ctx(), view, tab.busy, &mut action);
     certificate_dialog(
         ui.ctx(),

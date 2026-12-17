@@ -61,6 +61,15 @@ impl Default for MouseProtocolEncoding {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+enum InterruptEcho {
+    #[default]
+    Idle,
+    Waiting,
+    Caret(u16),
+    Complete(u16),
+}
+
 /// Represents the overall terminal state.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -79,6 +88,7 @@ pub struct Screen {
     modes: u8,
     mouse_protocol_mode: MouseProtocolMode,
     mouse_protocol_encoding: MouseProtocolEncoding,
+    interrupt_echo: InterruptEcho,
 
     audible_bell_count: usize,
     visual_bell_count: usize,
@@ -114,6 +124,7 @@ impl Screen {
             modes: 0,
             mouse_protocol_mode: MouseProtocolMode::default(),
             mouse_protocol_encoding: MouseProtocolEncoding::default(),
+            interrupt_echo: InterruptEcho::Idle,
 
             audible_bell_count: 0,
             visual_bell_count: 0,
@@ -951,6 +962,7 @@ impl Screen {
     }
 
     fn enter_alternate_grid(&mut self) {
+        self.interrupt_echo = InterruptEcho::Idle;
         if self.alternate_history && !self.alternate_screen() {
             // The primary screen stays intact. Only its occupied prefix joins
             // the alternate history, so unused rows do not separate the two.
@@ -1844,16 +1856,72 @@ impl Screen {
     }
 }
 
+impl Screen {
+    pub(crate) fn set_shell_interrupt_pending(&mut self, pending: bool) {
+        self.interrupt_echo = if pending
+            && !self.alternate_screen()
+            && !self.bracketed_paste()
+            && self.mouse_protocol_mode == MouseProtocolMode::None
+        {
+            InterruptEcho::Waiting
+        } else {
+            InterruptEcho::Idle
+        };
+    }
+
+    fn place_text_after_interrupt(&mut self, c: char) {
+        if matches!(self.interrupt_echo, InterruptEcho::Idle) {
+            return;
+        }
+        let crate::grid::Pos { row, col } = self.grid().pos();
+        self.interrupt_echo = match self.interrupt_echo {
+            InterruptEcho::Waiting if c == '^' && col == 0 => InterruptEcho::Caret(row),
+            InterruptEcho::Waiting => InterruptEcho::Waiting,
+            InterruptEcho::Caret(echo_row) if c == 'C' && row == echo_row && col == 1 => {
+                InterruptEcho::Complete(row)
+            }
+            InterruptEcho::Complete(echo_row)
+                if row == echo_row && col == 2 && self.has_interrupt_echo(row) =>
+            {
+                // A tty can echo ^C without a line break when the foreground
+                // command handles SIGINT and exits. Keep the following prompt
+                // at column zero without sending another byte to the shell.
+                self.cr();
+                self.lf();
+                InterruptEcho::Idle
+            }
+            _ => InterruptEcho::Idle,
+        };
+    }
+
+    fn has_interrupt_echo(&self, row: u16) -> bool {
+        ["^", "C"].into_iter().zip(0..2).all(|(text, col)| {
+            self.grid()
+                .drawing_cell(crate::grid::Pos { row, col })
+                .is_some_and(|cell| cell.contents() == text)
+        })
+    }
+}
+
 impl vte::Perform for Screen {
     fn print(&mut self, c: char) {
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
             self.errors = self.errors.saturating_add(1);
         }
         let c = self.emulation.as_mut().map_or(c, |emulation| emulation.charset.translate(c));
+        self.place_text_after_interrupt(c);
         self.text(c);
     }
 
     fn execute(&mut self, b: u8) {
+        if (8..=13).contains(&b)
+            && matches!(
+                self.interrupt_echo,
+                InterruptEcho::Caret(_) | InterruptEcho::Complete(_)
+            )
+        {
+            self.interrupt_echo = InterruptEcho::Idle;
+        }
         match b {
             7 => self.bel(),
             8 => self.bs(),

@@ -285,7 +285,6 @@ pub(super) fn render(
                                     Some(Intent::command(Command::ExtractResources { options }));
                             }
                         }
-                        ui.label(&view.status);
                     });
                 });
         });

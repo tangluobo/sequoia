@@ -9,6 +9,7 @@ pub(super) fn render(
     status: &Status,
     size: [u16; 2],
     show_status_bar: bool,
+    error: Option<&str>,
 ) -> Rect {
     let bounds = ui.available_rect_before_wrap();
     ui.allocate_rect(bounds, egui::Sense::hover());
@@ -53,9 +54,10 @@ pub(super) fn render(
         egui::pos2(bar.left() + 26.0, bar.top() + 4.0),
         egui::pos2((bar.left() + 246.0).min(bar.right()), bar.bottom() - 3.0),
     );
+    let text = error.unwrap_or(&text);
     ui.put(
         state,
-        egui::Label::new(RichText::new(&text).size(11.0))
+        egui::Label::new(RichText::new(text).size(11.0))
             .selectable(true)
             .truncate(),
     )

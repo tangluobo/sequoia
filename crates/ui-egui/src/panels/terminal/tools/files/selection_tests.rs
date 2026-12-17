@@ -46,7 +46,14 @@ impl Browser {
             },
             |ui| {
                 let rect = ui.max_rect();
-                super::super::render(ui, rect, &mut self.view, &self.connection, &mut self.icons);
+                super::super::render(
+                    ui,
+                    rect,
+                    &mut self.view,
+                    &self.connection,
+                    &mut self.icons,
+                    None,
+                );
             },
         );
         // This headless control test inspects shapes rather than uploading textures.
@@ -67,6 +74,68 @@ impl Browser {
     }
     fn pane(&self) -> &crate::tabs::ssh::Pane {
         &self.view.panes[&Section::Files]
+    }
+}
+
+#[test]
+fn file_hover_uses_the_item_visible_in_the_current_frame() {
+    fn item(output: &egui::FullOutput, name: &str) -> Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.job.text == name => {
+                    Some(text.pos + egui::vec2(5., 5.))
+                }
+                _ => None,
+            })
+            .expect("visible file name")
+    }
+
+    for mode in ["ICON", "LIST", "COLUMN"] {
+        let mut browser = Browser::new("SFTP", mode);
+        let frame = browser.frame(vec![], Modifiers::NONE);
+        let first = item(&frame, "first.txt");
+        let second = item(&frame, "second.txt");
+        let color = if mode == "COLUMN" {
+            crate::theme::TREE_SELECTED
+        } else {
+            crate::theme::TREE_HOVER
+        };
+        let hovered = |output: &egui::FullOutput, point| {
+            output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Rect(shape)
+                    if shape.fill == color && shape.rect.contains(point) && clipped.clip_rect.contains(point))
+            })
+        };
+
+        let frame = browser.frame(vec![Event::PointerMoved(second)], Modifiers::NONE);
+        assert!(
+            hovered(&frame, second),
+            "{mode}: pointer entered second item"
+        );
+        let frame = browser.frame(vec![Event::PointerMoved(first)], Modifiers::NONE);
+        assert!(hovered(&frame, first), "{mode}: pointer entered first item");
+        assert!(!hovered(&frame, second), "{mode}: pointer left second item");
+
+        // A filter moves the second item into the first slot while the pointer stays still.
+        browser.view.panes.get_mut(&Section::Files).unwrap().filter = "second".into();
+        let frame = browser.frame(vec![], Modifiers::NONE);
+        assert!(
+            item(&frame, "second.txt").distance(first) < 20.,
+            "{mode}: item moved"
+        );
+        assert!(
+            hovered(&frame, first),
+            "{mode}: hover must follow this frame's layout"
+        );
+
+        let frame = browser.frame(vec![Event::PointerGone], Modifiers::NONE);
+        assert!(!hovered(&frame, first), "{mode}: pointer left the window");
+        assert!(
+            browser.pane().selected.is_empty(),
+            "{mode}: hover selected a file"
+        );
     }
 }
 

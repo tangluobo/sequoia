@@ -1,4 +1,30 @@
 use super::*;
+
+pub(super) fn status(tool: &ToolState, busy: bool) -> Option<(&str, bool)> {
+    match tool.kind.as_str() {
+        "hosts_file" => tool.hosts.as_ref().and_then(|view| {
+            let current = view
+                .status_until
+                .is_none_or(|until| until > std::time::Instant::now());
+            (current && !view.status.is_empty()).then_some((view.status.as_str(), false))
+        }),
+        "resource_extractor" => tool
+            .extractor
+            .as_ref()
+            .and_then(|view| (!view.status.is_empty()).then_some((view.status.as_str(), false))),
+        "image_background_remover" => tool.icon_tool.as_ref().and_then(|view| {
+            (!view.status.is_empty()).then_some((view.status.as_str(), view.error))
+        }),
+        "dataset_converter" | "image_format_converter" => {
+            tool.converter.as_ref().and_then(|view| {
+                (!view.status.is_empty()).then_some((view.status.as_str(), view.error))
+            })
+        }
+        "game_dungeons" if busy => Some(("正在保存 / 读取…", false)),
+        _ => None,
+    }
+}
+
 pub(super) fn place_left(
     ui: &mut Ui,
     rect: egui::Rect,
@@ -21,7 +47,7 @@ pub(super) fn tool_panel(
     catalog: &[tomato_core::Connection],
 ) -> Option<Intent> {
     if let Some(recording) = &mut tool.screen_recording {
-        return super::screen_recording::render(ui, recording, busy);
+        return super::screen_recording::render(ui, recording, busy, _error.as_deref());
     }
     if tool.kind == "game_dungeons" {
         return super::game_dungeons::render(
@@ -50,6 +76,7 @@ pub(super) fn tool_panel(
             ui,
             tool.music.get_or_insert_with(Default::default),
             busy,
+            _error.as_deref(),
             icons,
         );
     }
@@ -63,7 +90,7 @@ pub(super) fn tool_panel(
         return super::extractor::render(ui, tool, busy, icons);
     }
     if tool.kind == "trae_session" {
-        return super::trae::render(ui, tool, busy, icons);
+        return super::trae::render(ui, tool, busy, _error.as_deref(), icons);
     }
     if tool.kind == "hosts_file" {
         return super::hosts::render(ui, tool, busy, icons);

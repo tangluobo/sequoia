@@ -27,6 +27,13 @@ impl Parser {
         }
     }
 
+    /// Track a Ctrl+C sent to a remote shell. A following display-only line
+    /// break separates an echoed, unterminated `^C` from the next text.
+    /// Pass `false` on subsequent user input to clear the pending interrupt.
+    pub fn set_shell_interrupt_pending(&mut self, pending: bool) {
+        self.screen.set_shell_interrupt_pending(pending);
+    }
+
     /// Resizes the terminal.
     pub fn set_size(&mut self, rows: u16, cols: u16) {
         self.screen.set_size(rows, cols);

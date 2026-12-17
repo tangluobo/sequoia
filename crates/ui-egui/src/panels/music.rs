@@ -227,6 +227,7 @@ pub(super) fn render(
     ui: &mut Ui,
     state: &mut State,
     busy: bool,
+    error: Option<&str>,
     icons: &mut crate::icons::Icons,
 ) -> Option<Intent> {
     tools::header(
@@ -238,6 +239,18 @@ pub(super) fn render(
     );
     if !busy {
         state.pending = None;
+    }
+    let message = match state.pending.as_ref() {
+        Some((Operation::Search, _)) => "正在搜索…".into(),
+        Some((Operation::Preview(_), _)) => "正在载入音频…".into(),
+        Some((Operation::Download(indices), control)) => {
+            let done = control.read(|progress| progress.objects).unwrap_or(0);
+            std::borrow::Cow::Owned(format!("正在下载（{done}/{}）", indices.len()))
+        }
+        None => std::borrow::Cow::Borrowed(state.summary.as_str()),
+    };
+    if let Some(message) = error.or_else(|| (!message.is_empty()).then_some(message.as_ref())) {
+        super::status::bottom(ui, message, error.is_some());
     }
     if state
         .playing
@@ -261,7 +274,13 @@ pub(super) fn render(
                         intent = Some(configure);
                     }
                 });
-                progress(ui, state, busy);
+                if let Some((_, control)) = &state.pending
+                    && ui
+                        .add_enabled(!control.cancelled(), Button::new("取消"))
+                        .clicked()
+                {
+                    control.cancel();
+                }
             });
         ui.add_space(12.0);
         if let Some(tracks) = &state.catalog {
@@ -473,30 +492,6 @@ fn catalog_results(ui: &mut Ui, tracks: &[CatalogTrack]) {
     );
 }
 
-fn progress(ui: &mut Ui, state: &State, busy: bool) {
-    if busy && let Some((operation, control)) = &state.pending {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            match operation {
-                Operation::Search => ui.label("正在搜索…"),
-                Operation::Preview(_) => ui.label("正在载入音频…"),
-                Operation::Download(indices) => {
-                    let done = control.read(|p| p.objects).unwrap_or(0);
-                    ui.label(format!("正在下载（{done}/{}）", indices.len()))
-                }
-            };
-            if ui
-                .add_enabled(!control.cancelled(), Button::new("取消"))
-                .clicked()
-            {
-                control.cancel();
-            }
-        });
-    } else if !state.summary.is_empty() {
-        ui.label(&state.summary);
-    }
-}
-
 fn table(
     ui: &mut Ui,
     rows: &mut [Row],
@@ -659,7 +654,7 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ui| intent = render(ui, &mut state, false, &mut icons),
+                    |ui| intent = render(ui, &mut state, false, None, &mut icons),
                 );
                 let button = output
                     .shapes

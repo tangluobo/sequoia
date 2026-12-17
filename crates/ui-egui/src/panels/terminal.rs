@@ -66,9 +66,6 @@ pub(super) fn render(
     } else {
         !mouse_reporting || parser.screen().scrollback() > 0 || shift
     };
-    if standalone && let Status::Failed(error) = &status {
-        ui.colored_label(Color32::RED, error);
-    }
     let bounds = ui.available_rect_before_wrap();
     let mut terminal = egui::Rect::from_min_max(
         bounds.min,
@@ -83,7 +80,15 @@ pub(super) fn render(
             } else {
                 split_tools(ui, &mut terminal, &mut workspace.ratio)
             };
-            intent = tools::render(ui, tool_rect, workspace, connection, icons);
+            let error = if standalone {
+                tab.error.as_deref().or(match &status {
+                    Status::Failed(error) => Some(error.as_str()),
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            intent = tools::render(ui, tool_rect, workspace, connection, icons, error);
         }
     }
     if let Some(ports) = &mut view.local_ports
@@ -313,13 +318,14 @@ pub(super) fn render(
     }
     let bar = egui::Rect::from_min_max(egui::pos2(bounds.left(), terminal.bottom()), bounds.max);
     if !standalone {
+        let tool_status = view.ssh.as_deref().map(tools::sidebar_status);
         status_bar::render(
             ui,
             bar,
             connection,
             &status,
             transfer.upload(),
-            tab.error.as_deref(),
+            (tab.error.as_deref(), tool_status.as_deref()),
             if view.ssh.is_some() {
                 tools::TOOLBAR_WIDTH
             } else if connection.kind() == "LOCAL_TERMINAL" {
@@ -779,11 +785,22 @@ fn send_input(
     }
     if let Err(cause) = session.write_bytes(data) {
         *error = Some(cause.to_string());
-    } else if rz
-        && view.ssh.is_some()
-        && let Err(cause) = session.prepare_upload()
-    {
-        *error = Some(cause.to_string());
+    } else {
+        if view
+            .ssh_options
+            .as_ref()
+            .is_some_and(|options| !options.terminal_type.legacy())
+        {
+            parser.set_shell_interrupt_pending(
+                data == b"\x03" && session.transfer_state().upload().is_none(),
+            );
+        }
+        if rz
+            && view.ssh.is_some()
+            && let Err(cause) = session.prepare_upload()
+        {
+            *error = Some(cause.to_string());
+        }
     }
     parser.set_scrollback(0);
     view.paused_output = false;

@@ -64,7 +64,6 @@ pub(super) fn render(
                 if !state.directory && state.processed.is_some() {
                     section(ui,"预览（仅单文件模式）",|ui| {preview::show(ui,state,&mut save);});
                 }else if ui.add_sized([116.,36.],button("批量保存",Color32::from_rgb(76,175,80))).clicked() {save=true;}
-                if !state.status.is_empty() {ui.colored_label(if state.error {Color32::DARK_RED}else {Color32::from_gray(85)},&state.status);}
             });
         });
         state.scroll_offset=output.state.offset.y;

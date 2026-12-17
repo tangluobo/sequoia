@@ -317,7 +317,7 @@ fn render_body(
     }
     let mut intent = None;
     if !workbench.completion.error.is_empty() {
-        ui.label(RichText::new(&workbench.completion.error).color(Color32::from_rgb(180, 70, 40)));
+        super::status::bottom(ui, &workbench.completion.error, true);
     }
     if workbench.script.is_some() {
         return script::render(ui, tab, results, workbench, connection, busy).or(intent);

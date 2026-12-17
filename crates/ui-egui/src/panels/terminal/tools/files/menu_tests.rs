@@ -148,6 +148,7 @@ impl Browser {
                     &mut self.view,
                     &self.connection,
                     &mut self.icons,
+                    None,
                 );
             },
         );

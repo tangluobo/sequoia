@@ -188,9 +188,6 @@ pub(super) fn render(
                     ui.separator();
                     ui.weak("选择左侧Key查看值");
                 }
-                if !view.status.is_empty() {
-                    ui.label(&view.status);
-                }
             });
     });
     dialogs::render(ui, view, tab.busy, &mut action);

@@ -141,6 +141,13 @@ fn keyboard(
     reveal
 }
 pub(super) fn render(ui: &mut Ui, result: &QueryResult, state: &mut State, id: Id) {
+    if !state.error.is_empty() {
+        crate::panels::status::bottom(ui, &state.error, true);
+    }
+    render_grid(ui, result, state, id);
+}
+
+pub(super) fn render_grid(ui: &mut Ui, result: &QueryResult, state: &mut State, id: Id) {
     state.initialize(result);
     if !ui.input(|input| input.pointer.primary_down()) {
         state.end_drag();
@@ -175,10 +182,7 @@ pub(super) fn render(ui: &mut Ui, result: &QueryResult, state: &mut State, id: I
         .rect_filled(ui.available_rect_before_wrap(), 0, Color32::from_gray(244));
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
     ui.spacing_mut().scroll.bar_width = 12.;
-    let mut outer = ui.available_rect_before_wrap();
-    if !state.error.is_empty() {
-        outer.max.y = (outer.max.y - 30.).max(outer.min.y);
-    }
+    let outer = ui.available_rect_before_wrap();
     let mut vertical = total_height > outer.height() - 2.;
     let mut horizontal = total_width > outer.width() - if vertical { 14. } else { 1. };
     for _ in 0..2 {
@@ -724,9 +728,6 @@ pub(super) fn render(ui: &mut Ui, result: &QueryResult, state: &mut State, id: I
         output.state.store(ui.ctx(), output.id);
     }
     ui.advance_cursor_after_rect(outer);
-    if !state.error.is_empty() {
-        ui.colored_label(Color32::from_rgb(180, 70, 40), &state.error);
-    }
 }
 pub(super) fn take_intent(state: &mut State, index: usize) -> Option<crate::panels::Intent> {
     if std::mem::take(&mut state.export_requested) {

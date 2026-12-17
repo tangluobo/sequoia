@@ -32,7 +32,7 @@ pub(super) fn render(
         egui::pos2(outer.right(), (outer.bottom() - 48.0).max(outer.top())),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid), |ui| {
-        super::results::render(ui, result, state, id)
+        super::results::render_grid(ui, result, state, id)
     });
     let footer = egui::Rect::from_min_max(grid.left_bottom(), outer.max);
     let mut deleting = false;

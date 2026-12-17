@@ -5,7 +5,12 @@ use crate::tabs::ssh::inspect::Inspector;
 mod tests;
 mod widgets;
 
-pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace, icons: &mut crate::icons::Icons) {
+pub(super) fn render(
+    ui: &mut Ui,
+    workspace: &mut Workspace,
+    icons: &mut crate::icons::Icons,
+    operation_error: Option<&str>,
+) {
     notice(ui, workspace, icons);
     let bounds = ui.max_rect();
     let busy = workspace.busy(Section::Docker);
@@ -67,8 +72,6 @@ pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace, icons: &mut crate::
                     ui.set_min_width((content.width() - 40.).max(620.));
                     if let Some(inspector) = &mut workspace.inspector {
                         body(ui, inspector, busy, &mut action, &mut message, &mut error);
-                    } else if busy {
-                        ui.label("正在获取容器属性…");
                     }
                 });
         });
@@ -85,10 +88,7 @@ pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace, icons: &mut crate::
     if let Some(action) = action {
         workspace.enqueue(Section::Docker, Operation::Manage(action));
     }
-    let status = workspace
-        .panes
-        .get(&Section::Docker)
-        .map_or("就绪", |p| p.status.as_str());
+    let status = operation_error.unwrap_or_else(|| section_status(workspace, Section::Docker));
     ui.painter().with_clip_rect(footer).text(
         footer.left_center() + egui::vec2(8., 0.),
         egui::Align2::LEFT_CENTER,
@@ -96,6 +96,12 @@ pub(super) fn render(ui: &mut Ui, workspace: &mut Workspace, icons: &mut crate::
         crate::native_dialog::font(ui.ctx(), 10.),
         Color32::from_gray(136),
     );
+    ui.interact(
+        footer,
+        ui.id().with("container-status"),
+        egui::Sense::hover(),
+    )
+    .on_hover_text(status);
 }
 fn body(
     ui: &mut Ui,

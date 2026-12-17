@@ -39,6 +39,7 @@ fn frame(
                     workspace,
                     connection,
                     &mut crate::icons::Icons::default(),
+                    None,
                 );
             });
             if retry && !discarded {

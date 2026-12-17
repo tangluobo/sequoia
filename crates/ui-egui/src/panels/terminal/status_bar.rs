@@ -6,7 +6,7 @@ pub(super) fn render(
     connection: &tomato_core::Connection,
     status: &Status,
     uploading: Option<bool>,
-    operation_error: Option<&str>,
+    (operation_error, tool_status): (Option<&str>, Option<&str>),
     toolbar_width: f32,
 ) {
     let painter = ui.painter();
@@ -48,8 +48,9 @@ pub(super) fn render(
         return;
     }
     let error = operation_error.or(session_error);
-    let text = if let Some(error) = error {
-        format!("{label}    {}", error.lines().next().unwrap_or_default())
+    let detail = error.or(tool_status.filter(|text| !text.is_empty()));
+    let text = if let Some(detail) = detail {
+        format!("{label}    {}", detail.lines().next().unwrap_or_default())
     } else if connection.kind() == "TN3270" {
         format!(
             "{label}    {}:{}    TN3270 · IBM 3278-2",
@@ -82,13 +83,13 @@ pub(super) fn render(
             line,
             color,
         );
-    if let Some(error) = error {
+    if let Some(detail) = detail {
         ui.interact(
             rect,
             ui.make_persistent_id("terminal-status-error"),
             egui::Sense::hover(),
         )
-        .on_hover_text(error);
+        .on_hover_text(detail);
     }
 }
 
@@ -184,6 +185,21 @@ mod tests {
             assert!(notice.galley.job.text.contains("按回车重连"));
             assert!(notices.next().is_none());
         }
+        tab.error = None;
+        let Panel::Terminal { view, .. } = &mut tab.panel else {
+            unreachable!()
+        };
+        view.ssh = Some(Box::new(crate::tabs::ssh::Workspace::standalone_files(
+            "ICON", "/root",
+        )));
+        let output = frame(&mut tab);
+        let detail = error.lines().next().unwrap();
+        let mut notices = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.contains(detail) => Some(text.pos.y),
+            _ => None,
+        });
+        assert!(notices.next().is_some_and(|y| y >= 670.));
+        assert!(notices.next().is_none());
         Ok(())
     }
 }

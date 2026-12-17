@@ -166,20 +166,6 @@ pub(super) fn render(
                         .start(dataset, &tool.source, &tool.destination)
                         .map(Intent::command);
                 }
-                if !state.status.is_empty() {
-                    ui.add(
-                        egui::Label::new(RichText::new(&state.status).size(13.).color(
-                            if state.error {
-                                Color32::from_rgb(229, 57, 53)
-                            } else if state.running() {
-                                Color32::from_rgb(25, 118, 210)
-                            } else {
-                                Color32::from_rgb(56, 142, 60)
-                            },
-                        ))
-                        .wrap(),
-                    );
-                }
             });
         });
     intent

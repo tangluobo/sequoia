@@ -163,7 +163,7 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     let available = ui.available_rect_before_wrap();
     let mut bounds = available;
     if !state.file_embedded
-        && let Some(error) = &state.save_error
+        && let Some(error) = state.save_error.as_deref().or(tab.error.as_deref())
     {
         bounds.max.y = (available.bottom() - 24.).max(available.top());
         super::save_error_footer(

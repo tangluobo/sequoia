@@ -61,7 +61,13 @@ impl View {
                 ..Default::default()
             },
             |ui| {
-                render(ui, &mut self.workspace, &self.connection, &mut self.icons);
+                render(
+                    ui,
+                    &mut self.workspace,
+                    &self.connection,
+                    &mut self.icons,
+                    None,
+                );
             },
         );
         out.textures_delta.clear();

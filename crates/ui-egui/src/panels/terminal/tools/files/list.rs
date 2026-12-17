@@ -98,6 +98,7 @@ pub(super) fn render(
                 .ceil()
                 .max(1.) as usize)
                 .min(indices.len());
+            let hover = EntryHover::new(ui, pane);
             for (display, &index) in indices.iter().enumerate().take(end).skip(start) {
                 let entry = &pane.entries[index];
                 let rect = egui::Rect::from_min_size(
@@ -115,7 +116,7 @@ pub(super) fn render(
                     },
                 );
                 export::observe(ui, entry, &response);
-                if !editing && (pane.selected.contains(&index) || response.hovered()) {
+                if !editing && (pane.selected.contains(&index) || hover.is_over(&response)) {
                     ui.painter().rect_filled(
                         rect,
                         0,

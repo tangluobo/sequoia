@@ -94,8 +94,13 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
             .as_ref()
             .map(|s| s.desktop_name())
             .unwrap_or_default();
+        let error = if matches!(status, Status::Failed(_) | Status::PasswordRequired) {
+            None
+        } else {
+            tab.error.as_deref()
+        };
         let (bounds, reconnect, disconnect) =
-            vnc::chrome(ui, connection, &status, &name, view.size);
+            vnc::chrome(ui, connection, &status, &name, view.size, error);
         if disconnect {
             *session = None;
             view.clear_vnc_password(ui.ctx());
@@ -141,7 +146,14 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
             .as_ref()
             .map(|session| session.status())
             .unwrap_or(Status::Closed);
-        chrome::render(ui, connection, &status, view.size, view.window.is_none());
+        chrome::render(
+            ui,
+            connection,
+            &status,
+            view.size,
+            view.window.is_none(),
+            tab.error.as_deref(),
+        );
         egui::Window::new(if failed {
             "远程桌面连接失败"
         } else {
@@ -224,17 +236,26 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
         ui.max_rect()
     } else {
         vnc_bounds.unwrap_or_else(|| {
-            chrome::render(ui, connection, &status, view.size, view.window.is_none())
+            chrome::render(
+                ui,
+                connection,
+                &status,
+                view.size,
+                view.window.is_none(),
+                tab.error.as_deref(),
+            )
         })
     };
     if view.texture_id().is_none() {
-        ui.painter().text(
-            bounds.center(),
-            egui::Align2::CENTER_CENTER,
-            format!("正在连接到 {} ...", connection.text("host")),
-            egui::FontId::proportional(14.0),
-            Color32::from_gray(230),
-        );
+        if view.window.is_some() {
+            ui.painter().text(
+                bounds.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("正在连接到 {} ...", connection.text("host")),
+                egui::FontId::proportional(14.0),
+                Color32::from_gray(230),
+            );
+        }
         return None;
     }
     let remote = egui::vec2(f32::from(view.size[0]), f32::from(view.size[1]));

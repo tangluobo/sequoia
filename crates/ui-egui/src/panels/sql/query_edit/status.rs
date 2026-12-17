@@ -24,7 +24,11 @@ pub(super) fn paint(
         egui::FontFamily::Proportional
     };
     let font = egui::FontId::new(11.0, family);
-    let status = if let Some(error) = &state.save_error {
+    let error = state
+        .save_error
+        .as_deref()
+        .or_else(|| (!state.error.is_empty()).then_some(state.error.as_str()));
+    let status = if let Some(error) = error {
         error
     } else if state.saving
         && state
@@ -70,7 +74,7 @@ pub(super) fn paint(
         Color32::from_gray(34),
     );
     let width = (x - rect.left() - 13.0).max(0.0);
-    let color = if state.save_error.is_some() {
+    let color = if error.is_some() {
         Color32::from_rgb(180, 70, 40)
     } else {
         Color32::from_gray(85)
@@ -86,7 +90,7 @@ pub(super) fn paint(
         galley,
         color,
     );
-    if let Some(error) = &state.save_error {
+    if let Some(error) = error {
         ui.interact(
             egui::Rect::from_min_max(rect.min, egui::pos2(x, rect.bottom())),
             ui.id().with("query-save-error"),

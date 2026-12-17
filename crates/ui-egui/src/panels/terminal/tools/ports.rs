@@ -7,16 +7,14 @@ pub(super) fn render(
     workspace: &mut Workspace,
     connection: &tomato_core::Connection,
     icons: &mut crate::icons::Icons,
+    error: Option<&str>,
 ) -> Option<Intent> {
     panel(ui, icons, |child, refresh| {
         if !workspace.busy(Section::Ports) && refresh {
             workspace.panes.entry(Section::Ports).or_default().refresh = true;
         }
         let intent = table::render(child, workspace, Section::Ports, connection);
-        let status = workspace
-            .panes
-            .get(&Section::Ports)
-            .map_or("就绪", |p| p.status.as_str());
+        let status = error.unwrap_or_else(|| section_status(workspace, Section::Ports));
         (intent, status.to_owned())
     })
 }

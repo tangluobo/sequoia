@@ -103,6 +103,9 @@ impl TomatoApp {
                     Panel::Editor { markdown, .. } => markdown.save_error.as_deref(),
                     _ => None,
                 };
+                let error = save_error
+                    .or(editor.error.as_deref())
+                    .or(owner_tab.error.as_deref());
                 let workspace = view.ssh.as_mut().unwrap();
                 if let Some(pane) = workspace
                     .panes
@@ -115,7 +118,7 @@ impl TomatoApp {
                     egui::Rect::from_min_max(egui::pos2(all.left(), content.bottom()), all.max),
                     workspace,
                     connection,
-                    save_error,
+                    error,
                 );
                 crate::panels::terminal::tools::file_dialogs(ui, workspace);
             }

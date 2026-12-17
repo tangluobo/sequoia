@@ -14,6 +14,22 @@ pub(super) fn render(
         return None;
     };
     let running = view.running.as_ref().is_some_and(|s| !s.finished());
+    let summary = if tab.busy {
+        "正在处理…".into()
+    } else if let Some(server) = view.running.as_ref().filter(|_| running) {
+        format!(
+            "运行中 · {}://{}",
+            view.config.kind.scheme(),
+            server.address
+        )
+    } else {
+        "已停止".into()
+    };
+    super::status::bottom(
+        ui,
+        tab.error.as_deref().unwrap_or(&summary),
+        tab.error.is_some(),
+    );
     let mut intent = None;
     let mut changed = false;
     ui.spacing_mut().item_spacing.y = 0.;
@@ -57,17 +73,6 @@ pub(super) fn render(
                     });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(10.);
-                    if let Some(server) = &view.running {
-                        ui.label(
-                            RichText::new(format!(
-                                "{}://{}",
-                                view.config.kind.scheme(),
-                                server.address
-                            ))
-                            .size(11.)
-                            .color(Color32::GRAY),
-                        );
-                    }
                     if ui
                         .add_enabled(
                             !tab.busy,
@@ -110,26 +115,6 @@ pub(super) fn render(
                             tab.error = Some("端口必须为 0–65535 的整数".into());
                         }
                     }
-                    ui.label(
-                        RichText::new(if running { "运行中" } else { "已停止" }).color(
-                            if running {
-                                Color32::from_rgb(76, 175, 80)
-                            } else {
-                                Color32::from_gray(153)
-                            },
-                        ),
-                    );
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(10., 10.), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        dot.center(),
-                        5.,
-                        if running {
-                            Color32::from_rgb(7, 193, 96)
-                        } else {
-                            Color32::from_gray(189)
-                        },
-                    );
                 });
             });
         });

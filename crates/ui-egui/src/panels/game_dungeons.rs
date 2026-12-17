@@ -74,10 +74,6 @@ pub(super) fn render(
         {
             action = Some(Action::Load);
         }
-        if busy {
-            ui.spinner();
-            ui.label("正在保存 / 读取…");
-        }
     });
     if let Some(board) = state.board() {
         let accounts: Vec<_> = board

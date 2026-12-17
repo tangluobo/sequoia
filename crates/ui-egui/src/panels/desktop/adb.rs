@@ -47,6 +47,21 @@ pub(super) fn render(
             height: view.size[1],
         }]);
     }
+    let detached = view.window.is_some();
+    let mut connection_status = match &status {
+        Status::Ready => format!(
+            "{} · {}×{}",
+            session
+                .as_ref()
+                .map(|s| s.desktop_name())
+                .unwrap_or_default(),
+            view.size[0],
+            view.size[1]
+        ),
+        Status::Failed(error) => format!("连接失败：{error}"),
+        Status::Closed => "已断开".into(),
+        _ => "正在连接…".into(),
+    };
     ui.spacing_mut().item_spacing = egui::vec2(4., 0.);
     ui.spacing_mut().button_padding = egui::vec2(6., 3.);
     ui.spacing_mut().interact_size.y = 24.;
@@ -74,23 +89,9 @@ pub(super) fn render(
                             )
                             .on_hover_text("选择 APK 安装，也可将 APK 拖入远程窗口")
                             .clicked();
-                        ui.label(
-                            RichText::new(match &status {
-                                Status::Ready => format!(
-                                    "{} · {}×{}",
-                                    session
-                                        .as_ref()
-                                        .map(|s| s.desktop_name())
-                                        .unwrap_or_else(|| connection.text("host").into()),
-                                    view.size[0],
-                                    view.size[1]
-                                ),
-                                Status::Failed(e) => format!("连接失败：{e}"),
-                                Status::Closed => "已断开".into(),
-                                _ => "正在连接…".into(),
-                            })
-                            .size(12.),
-                        );
+                        if detached {
+                            ui.label(RichText::new(&connection_status).size(12.));
+                        }
                         reconnect = ui.button("重新连接").clicked();
                         disconnect = ui.button("断开").clicked();
                         if ui
@@ -132,14 +133,17 @@ pub(super) fn render(
                             configure = true;
                         }
                         if let Some(stats) = session.as_ref().and_then(|s| s.adb_video_stats()) {
-                            ui.label(
-                                RichText::new(if stats.frames_per_second > 0. {
-                                    format!("{} · {:.0} FPS", stats.mode, stats.frames_per_second)
-                                } else {
-                                    stats.mode.into()
-                                })
-                                .size(12.),
-                            );
+                            let stats = if stats.frames_per_second > 0. {
+                                format!("{} · {:.0} FPS", stats.mode, stats.frames_per_second)
+                            } else {
+                                stats.mode.into()
+                            };
+                            if detached {
+                                ui.label(RichText::new(stats).size(12.));
+                            } else {
+                                connection_status.push_str(" · ");
+                                connection_status.push_str(&stats);
+                            }
                         }
                         for (label, code) in [
                             ("↩ 返回", 4),
@@ -192,7 +196,28 @@ pub(super) fn render(
     }
     view.apk_install
         .receive_drop(ui, id, drop_bounds, session.as_ref());
-    view.apk_install.show_feedback(ui);
+    if detached {
+        view.apk_install.show_feedback(ui);
+        if let Some(error) = error.as_deref() {
+            ui.add(egui::Label::new(RichText::new(error).color(Color32::DARK_RED)).truncate())
+                .on_hover_text(error);
+        }
+    } else {
+        let feedback = view.apk_install.feedback_text();
+        let (message, failed) = error.as_deref().map_or_else(
+            || {
+                feedback.as_ref().map_or(
+                    (
+                        connection_status.as_str(),
+                        matches!(status, Status::Failed(_)),
+                    ),
+                    |(text, failed)| (text.as_str(), *failed),
+                )
+            },
+            |error| (error, true),
+        );
+        crate::panels::status::bottom(ui, message, failed);
+    }
     let bounds = ui.available_rect_before_wrap();
     ui.painter().rect_filled(bounds, 0, Color32::from_gray(22));
     let (rect, response) = if view.texture.is_some() || view.video.is_some() {
@@ -207,7 +232,7 @@ pub(super) fn render(
             ),
         )
     };
-    if view.texture.is_none() && view.video.is_none() {
+    if detached && view.texture.is_none() && view.video.is_none() {
         ui.painter().text(
             bounds.center(),
             egui::Align2::CENTER_CENTER,

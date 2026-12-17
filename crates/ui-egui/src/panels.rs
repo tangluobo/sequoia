@@ -23,6 +23,7 @@ mod screen_recording;
 mod server;
 mod shortcut;
 mod sql;
+mod status;
 pub(crate) mod terminal;
 mod tools;
 mod trae;
@@ -124,34 +125,38 @@ pub fn render_with_connections(
     catalog: &[tomato_core::Connection],
 ) -> Option<Intent> {
     let mut intent = None;
-    let sql_editor = matches!(&tab.panel,Panel::Sql {workbench,..}if workbench.table.is_none());
-    let designer = matches!(&tab.panel, Panel::Sql {workbench,..} if workbench.designer.is_some());
-    let sql_table = matches!(&tab.panel, Panel::Sql {workbench,..} if workbench.table.is_some());
-    let terminal_shell = matches!(&tab.panel, Panel::Terminal { view, .. }
-        if view.ssh.as_ref().is_none_or(|workspace| workspace.standalone.is_none()));
-    if !sql_editor
-        && !designer
-        && !sql_table
-        && !terminal_shell
-        && let Some(error) = &tab.error
-    {
-        ui.colored_label(Color32::from_rgb(220, 80, 80), error);
-        ui.separator();
-    }
-    let table_data = matches!(&tab.panel, Panel::Sql { workbench, .. }
-        if workbench.table.is_some() && !workbench.structure);
-    let owns_progress = sql_editor
-        || designer
-        || table_data
-        || matches!(&tab.panel, Panel::Editor { path, .. }
-            if crate::tabs::markdown::is_markdown(path))
-        || matches!(&tab.panel, Panel::Mongo { .. } | Panel::Redis { .. })
-        || matches!(&tab.panel,Panel::Tool(tool) if matches!(tool.kind.as_str(),"hosts_file"|"trae_session"|"resource_extractor"|"music_downloader"|"game_dungeons"|"screen_recording"));
-    if tab.busy && !owns_progress {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("正在处理…");
-        });
+    let has_status_bar = matches!(
+        &tab.panel,
+        Panel::Sql { .. }
+            | Panel::Terminal { .. }
+            | Panel::NativeDesktop { .. }
+            | Panel::Mongo { .. }
+            | Panel::Server(_)
+    ) || matches!(&tab.panel, Panel::Editor { markdown, path, .. }
+            if markdown.file_embedded || crate::tabs::markdown::is_markdown(path))
+        || matches!(&tab.panel, Panel::Tool(tool)
+            if matches!(tool.kind.as_str(), "music_downloader" | "screen_recording" | "trae_session"));
+    if !has_status_bar {
+        let summary = match &tab.panel {
+            Panel::Cloud { .. } | Panel::MessageQueue { .. } if tab.busy => {
+                Some(("正在处理…", false))
+            }
+            Panel::Cloud { view, .. } => Some((view.status.as_str(), false)),
+            Panel::MessageQueue { view, .. } => Some((view.status.as_str(), false)),
+            Panel::Redis { view, .. } => Some((view.status.as_str(), false)),
+            Panel::Editor { text, saved, .. } if text != saved => Some(("未保存", false)),
+            Panel::Tool(tool) => tools::status(tool, tab.busy),
+            _ => None,
+        };
+        if let Some((message, error)) = tab
+            .error
+            .as_deref()
+            .map(|error| (error, true))
+            .or(summary)
+            .or_else(|| tab.busy.then_some(("正在处理…", false)))
+        {
+            status::bottom(ui, message, error);
+        }
     }
     match &mut tab.panel {
         Panel::Cloud { .. } => return cloud::render(ui, tab, catalog),

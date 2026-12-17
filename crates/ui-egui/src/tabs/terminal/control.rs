@@ -262,6 +262,54 @@ mod tests {
         );
         assert_eq!(p.screen().contents(), "hello");
     }
+
+    #[test]
+    fn ssh_interrupt_places_the_next_prompt_below_the_echo() {
+        for prompt_preamble in [b"".as_slice(), b"\x1b[?2004h"] {
+            let mut control = Control::default();
+            control.configure(TerminalType::Xterm256);
+            let mut parser = vt100::Parser::new(6, 48, 20);
+            control.process(b"streaming logs\r\n", &mut parser);
+            parser.set_shell_interrupt_pending(true);
+            control.process(b"last log\r\n^", &mut parser);
+            control.process(b"C", &mut parser);
+            assert_eq!(parser.screen().cursor_position(), (2, 2));
+            for byte in prompt_preamble {
+                control.process(&[*byte], &mut parser);
+            }
+            control.process(b"\x1b[32mhost$ \x1b[0m", &mut parser);
+            assert_eq!(parser.screen().cursor_position(), (3, 6));
+            assert_eq!(parser.screen().cell(3, 0).unwrap().contents(), "h");
+            assert_eq!(
+                parser.screen().cell(3, 0).unwrap().fgcolor(),
+                vt100::Color::Idx(2)
+            );
+            control.process(b"echo ok\r\nok\r\nhost$ ", &mut parser);
+            assert_eq!(
+                parser.screen().contents(),
+                "streaming logs\nlast log\n^C\nhost$ echo ok\nok\nhost$ "
+            );
+        }
+    }
+
+    #[test]
+    fn ssh_interrupt_respects_remote_cursor_controls_and_unrelated_carets() {
+        for (pending, output, expected) in [
+            (true, "^C\r\nhost$ ", "^C\nhost$ "),
+            (true, "^C\x1b[?2004h\r\nhost$ ", "^C\nhost$ "),
+            (true, "^C\rhost$ ", "host$ "),
+            (true, "^C\x1b[2Jhost$ ", "  host$ "),
+            (true, "^Dtext", "^Dtext"),
+            (false, "^Ctext", "^Ctext"),
+            (true, "\x1b[?1049h^Ceditor", "^Ceditor"),
+        ] {
+            let mut control = Control::default();
+            let mut parser = vt100::Parser::new(6, 48, 20);
+            parser.set_shell_interrupt_pending(pending);
+            control.process(output.as_bytes(), &mut parser);
+            assert_eq!(parser.screen().contents(), expected, "{output:?}");
+        }
+    }
     #[test]
     fn malformed_or_large_osc_does_not_keep_growing() {
         let mut c = Control::default();

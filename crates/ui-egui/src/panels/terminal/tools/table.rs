@@ -25,7 +25,7 @@ pub(crate) fn render(
     connection: &tomato_core::Connection,
 ) -> Option<Intent> {
     if section == Section::Storage {
-        super::storage::render(ui, workspace);
+        super::storage::render(ui, workspace, None);
         return None;
     }
     let mut intent = None;
@@ -38,7 +38,6 @@ pub(crate) fn render(
         pane.status = "共 ".into();
     }
     let Some(data) = &pane.table else {
-        ui.label("正在读取…");
         return None;
     };
     let visible = if section == Section::Ports {

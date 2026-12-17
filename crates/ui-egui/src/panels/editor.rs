@@ -38,8 +38,8 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     let Panel::Editor {
         path,
         text,
-        saved,
         markdown,
+        ..
     } = &mut tab.panel
     else {
         return None;
@@ -57,9 +57,6 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
             .clicked()
         {
             intent = Some(Intent::Save(path.clone(), text.clone()));
-        }
-        if text != saved {
-            ui.label(RichText::new("未保存").color(Color32::from_rgb(210, 145, 40)));
         }
     });
     if !tab.busy && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S)) {

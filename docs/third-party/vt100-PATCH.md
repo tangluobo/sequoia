@@ -12,3 +12,7 @@ scroll offset from that height.
 ANSI parsing and the existing history bound are unchanged. Replace the deprecated
 u8::max_value() spelling with u8::MAX. Sources and upstream license are retained
 under vendor/vt100.
+
+Tomato's SSH view can mark a successfully queued interrupt. After a line-leading
+`^C` echo with no cursor movement, the next printed character starts on a new
+line. Remote line breaks and alternate screens keep their own layout.
