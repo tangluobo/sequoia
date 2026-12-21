@@ -62,6 +62,7 @@ pub(super) fn render(
     let status = session.status();
     let transfer = session.transfer_state();
     let standalone = view.ssh.as_ref().is_some_and(|w| w.standalone.is_some());
+    let windows_local = cfg!(windows) && connection.kind() == "LOCAL_TERMINAL";
     let ssh_terminal = !standalone && view.ssh_options.is_some();
     let alternate = parser.screen().alternate_screen();
     let mouse_mode = parser.screen().mouse_protocol_mode();
@@ -283,6 +284,13 @@ pub(super) fn render(
     }
     if !standalone {
         let now = ui.input(|input| input.time);
+        if windows_local && status == Status::Ready {
+            let screen = parser.screen();
+            let (row, col) = screen.cursor_position();
+            let position = (!screen.hide_cursor() && screen.scrollback() == 0)
+                .then(|| (screen.visible_row_id() + u64::from(row), col));
+            view.cursor.follow_console_output(now, position);
+        }
         if response.has_focus()
             && ui.input(|input| {
                 input.events.iter().any(|event| {
@@ -462,36 +470,32 @@ pub(super) fn render(
         && status == Status::Ready
         && view.pending_paste.is_none()
     {
-        let (row, col) = parser.screen().cursor_position();
-        let cursor = egui::Rect::from_min_size(
-            terminal.min
-                + egui::vec2(
-                    2. + f32::from(col) * cell_width,
-                    2. + f32::from(row) * height,
-                ),
+        if let Some((cursor, _, _)) = paint::cursor_cell(
+            parser.screen(),
+            terminal.min,
             egui::vec2(cell_width, height),
-        );
-        ui.output_mut(|output| {
-            output.ime = Some(egui::output::IMEOutput {
-                purpose: egui::IMEPurpose::Terminal,
-                rect: terminal,
-                cursor_rect: cursor,
-                should_interrupt_composition: false,
-            })
-        });
-        if !view.composition.is_empty() {
-            paint::composition(
-                &ui.painter().with_clip_rect(terminal),
-                cursor,
-                &view.composition,
-                &font,
-                view.appearance(),
-            );
+        ) {
+            ui.output_mut(|output| {
+                output.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Terminal,
+                    rect: terminal,
+                    cursor_rect: cursor,
+                    should_interrupt_composition: false,
+                })
+            });
+            if !view.composition.is_empty() {
+                paint::composition(
+                    &ui.painter().with_clip_rect(terminal),
+                    cursor,
+                    &view.composition,
+                    &font,
+                    view.appearance(),
+                );
+            }
         }
         let events = ui.input(|i| i.events.clone());
         let control_copy = input::has_control_key(&events, egui::Key::C);
         let control_paste = input::has_control_key(&events, egui::Key::V);
-        let windows_local = cfg!(windows) && connection.kind() == "LOCAL_TERMINAL";
         let profile = view
             .ssh_options
             .as_ref()

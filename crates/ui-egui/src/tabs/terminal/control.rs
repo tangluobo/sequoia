@@ -101,11 +101,7 @@ impl Control {
                 b"\x1b[>c" | b"\x1b[>0c" => secondary(self.profile).map(str::to_owned),
                 b"\x1b[5n" => Some("\x1b[0n".into()),
                 b"\x1b[6n" | b"\x1b[?6n" => {
-                    let (row, col) = if self.profile.is_some() {
-                        parser.screen().reported_cursor_position()
-                    } else {
-                        parser.screen().cursor_position()
-                    };
+                    let (row, col) = parser.screen().reported_cursor_position();
                     Some(format!(
                         "\x1b[{}{};{}R",
                         if self.sequence[2] == b'?' { "?" } else { "" },
@@ -261,6 +257,21 @@ mod tests {
             Some("/home/中")
         );
         assert_eq!(p.screen().contents(), "hello");
+    }
+
+    #[test]
+    fn local_cursor_report_stays_at_last_column_until_wrap_occurs() {
+        let mut control = Control::default();
+        let mut parser = vt100::Parser::new(3, 8, 0);
+        control.process(b"Pass: \r\nPS> pwd!", &mut parser);
+        assert_eq!(
+            control.process(b"\x1b[6n", &mut parser).replies,
+            ["\x1b[2;8R"]
+        );
+        assert_eq!(
+            control.process(b"x\x1b[6n", &mut parser).replies,
+            ["\x1b[3;2R"]
+        );
     }
 
     #[test]

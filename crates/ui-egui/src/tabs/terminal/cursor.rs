@@ -4,11 +4,20 @@
 pub struct CursorBlink {
     epoch: Option<f64>,
     stopped: Option<bool>,
+    console_position: Option<(u64, u16)>,
 }
 impl CursorBlink {
     pub fn reset(&mut self, now: f64) {
         self.epoch = Some(now);
         self.stopped = None;
+    }
+    pub fn follow_console_output(&mut self, now: f64, position: Option<(u64, u16)>) {
+        if self.console_position != position {
+            self.console_position = position;
+            if position.is_some() {
+                self.reset(now);
+            }
+        }
     }
     pub fn sample(&mut self, now: f64, running: bool) -> (bool, Option<std::time::Duration>) {
         if running && self.stopped.take().is_some() {
@@ -57,5 +66,19 @@ mod tests {
         assert_eq!(blink.sample(1.1, false), (false, None));
         assert!(blink.sample(2., true).0);
         assert!(!blink.sample(2.5, true).0);
+    }
+
+    #[test]
+    fn console_output_moving_to_the_next_prompt_restarts_the_visible_phase() {
+        let mut blink = CursorBlink::default();
+        blink.follow_console_output(0., Some((7, 25)));
+        blink.follow_console_output(0.5, Some((7, 25)));
+        assert!(!blink.sample(0.5, true).0);
+        blink.follow_console_output(0.6, Some((8, 5)));
+        assert!(blink.sample(0.6, true).0);
+        assert!(!blink.sample(1.11, true).0);
+        blink.follow_console_output(1.2, None);
+        blink.follow_console_output(1.3, Some((8, 5)));
+        assert!(blink.sample(1.3, true).0);
     }
 }

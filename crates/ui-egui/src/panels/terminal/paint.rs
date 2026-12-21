@@ -82,26 +82,9 @@ pub(super) fn screen(
         }
     }
     if cursor_visible && !screen.hide_cursor() && screen.scrollback() == 0 {
-        let (row, mut col) = screen.cursor_position();
-        let rendition = screen.line_rendition(row);
-        let width = line_width(width, rendition);
-        if rendition != vt100::LineRendition::Normal {
-            col = col.min(rendition.columns(cols) - 1);
-        }
-        if col > 0
-            && screen
-                .cell(row, col)
-                .is_some_and(vt100::Cell::is_wide_continuation)
-        {
-            col -= 1;
-        }
-        let Some(cell) = screen.cell(row, col) else {
+        let Some((cursor, cell, rendition)) = cursor_cell(screen, rect.min, cell_size) else {
             return;
         };
-        let cursor = egui::Rect::from_min_size(
-            rect.min + egui::vec2(2. + f32::from(col) * width, 2. + f32::from(row) * height),
-            egui::vec2(width * if cell.is_wide() { 2. } else { 1. }, height),
-        );
         let fill = appearance
             .cursor_color
             .map(rgb)
@@ -143,6 +126,30 @@ pub(super) fn screen(
             );
         }
     }
+}
+
+pub(super) fn cursor_cell(
+    screen: &vt100::Screen,
+    origin: egui::Pos2,
+    cell_size: egui::Vec2,
+) -> Option<(egui::Rect, &vt100::Cell, vt100::LineRendition)> {
+    let (row, col) = screen.cursor_position();
+    let rendition = screen.line_rendition(row);
+    let columns = rendition.columns(screen.size().1);
+    // Pending autowrap is one logical column past the visible grid.
+    let mut col = col.min(columns.saturating_sub(1));
+    let mut cell = screen.cell(row, col)?;
+    if col > 0 && cell.is_wide_continuation() {
+        col -= 1;
+        cell = screen.cell(row, col)?;
+    }
+    let width = line_width(cell_size.x, rendition);
+    let height = cell_size.y;
+    let cursor = egui::Rect::from_min_size(
+        origin + egui::vec2(2. + f32::from(col) * width, 2. + f32::from(row) * height),
+        egui::vec2(width * if cell.is_wide() { 2. } else { 1. }, height),
+    );
+    Some((cursor, cell, rendition))
 }
 
 pub(super) fn line_width(width: f32, rendition: vt100::LineRendition) -> f32 {
@@ -504,6 +511,28 @@ mod tests {
         let off = frame(parser.screen(), false);
         assert!(block(&off, FG).is_none());
         assert!(off.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "A" && text.fallback_color == FG)));
+    }
+    #[test]
+    fn prompt_at_right_edge_keeps_its_cursor_until_next_character_wraps() {
+        let mut parser = vt100::Parser::new(3, 8, 0);
+        parser.process(b"Pass: \r\nPS> pwd!");
+        assert_eq!(parser.screen().cursor_position(), (1, 8));
+        assert_eq!(
+            block(&frame(parser.screen(), true), FG),
+            Some(egui::Rect::from_min_size(
+                egui::pos2(58., 20.),
+                egui::vec2(8., 18.)
+            ))
+        );
+        parser.process(b"x");
+        assert_eq!(parser.screen().cursor_position(), (2, 1));
+        assert_eq!(
+            block(&frame(parser.screen(), true), FG),
+            Some(egui::Rect::from_min_size(
+                egui::pos2(10., 38.),
+                egui::vec2(8., 18.)
+            ))
+        );
     }
     #[test]
     fn remote_hidden_cursor_and_scrollback_do_not_paint_a_block() {
