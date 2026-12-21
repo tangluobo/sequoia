@@ -325,6 +325,19 @@ pub(super) fn render(
     }
     let bar = egui::Rect::from_min_max(egui::pos2(bounds.left(), terminal.bottom()), bounds.max);
     if !standalone {
+        let zmodem = status_bar::zmodem_progress(ui.ctx(), &transfer, &mut view.zmodem_rate);
+        let upload = view
+            .ssh
+            .as_deref_mut()
+            .and_then(|workspace| super::upload_ui::status(ui.ctx(), workspace));
+        let progress = upload
+            .as_deref()
+            .map(|detail| ("SFTP 上传", detail))
+            .or_else(|| {
+                zmodem
+                    .as_ref()
+                    .map(|(label, detail)| (*label, detail.as_str()))
+            });
         let tool_status = view.ssh.as_deref().map(tools::sidebar_status);
         let environment_error = session
             .environment_failed()
@@ -334,7 +347,7 @@ pub(super) fn render(
             bar,
             connection,
             &status,
-            transfer.upload(),
+            progress,
             (
                 tab.error.as_deref().or(environment_error),
                 tool_status.as_deref(),

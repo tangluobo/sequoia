@@ -4,6 +4,7 @@ use tomato_services::files::object_copy::{Job, Owner, Phase, Snapshot};
 pub struct Upload {
     pub owner: Owner,
     pub positioned: bool,
+    pub(crate) rate: crate::panels::transfer_progress::Rate,
     // Some integrations own temporary drop payloads through these handles.
     _files: Vec<egui::DroppedFileHandle>,
 }
@@ -58,6 +59,7 @@ impl Workspace {
             self.upload = Some(Box::new(Upload {
                 owner: Owner(job),
                 positioned: false,
+                rate: Default::default(),
                 _files: files,
             }));
             self.upload_report = None;
@@ -67,7 +69,7 @@ impl Workspace {
 }
 pub(super) fn notice(report: &Snapshot) -> String {
     if report.phase == Phase::Failed {
-        format!("读取上传目录失败: {}", report.current)
+        format!("上传失败：{}", report.current)
     } else if report.phase == Phase::Cancelled {
         format!("上传已取消: 已完成 {} 个", report.succeeded)
     } else if report.failed == 0 {

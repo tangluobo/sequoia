@@ -22,6 +22,7 @@ pub struct Snapshot {
     pub failed: usize,
     pub current: String,
     pub transferred: u64,
+    pub transferred_payload: u64,
     pub file_bytes: Option<u64>,
     pub transfer_stage: &'static str,
     pub total_bytes: Option<u64>,
@@ -38,6 +39,7 @@ impl Default for Snapshot {
             failed: 0,
             current: String::new(),
             transferred: 0,
+            transferred_payload: 0,
             file_bytes: None,
             transfer_stage: "",
             total_bytes: None,
@@ -172,6 +174,7 @@ impl Job {
         self.update(true, |s| {
             s.phase = Phase::Scanning;
             s.current.clear();
+            s.transfer_stage = "";
         });
     }
     pub fn begin_file(&self, total: usize, name: &str, size: Option<u64>) {
@@ -192,7 +195,12 @@ impl Job {
         });
     }
     pub fn transferred(&self, bytes: u64) {
-        self.update(false, |s| s.transferred = bytes);
+        self.update(false, |s| {
+            s.transferred_payload = s
+                .transferred_payload
+                .saturating_add(bytes.saturating_sub(s.transferred));
+            s.transferred = bytes;
+        });
     }
     pub fn inventory(&self, total: usize, bytes: u64) {
         self.update(true, |s| {

@@ -189,6 +189,9 @@ pub(crate) async fn run(
     let mut scan_task = tokio::task::spawn_blocking(move || {
         let mut leases = Vec::with_capacity(deferred.len());
         let plan = (|| {
+            if !deferred.is_empty() {
+                worker.transfer_stage("正在读取压缩包文件", None);
+            }
             for drop in deferred {
                 if worker.is_cancelled() {
                     break;
@@ -198,6 +201,9 @@ pub(crate) async fn run(
                     .context("读取压缩包拖入的文件失败")?;
                 paths.append(&mut staged);
                 leases.push(lease);
+            }
+            if !leases.is_empty() {
+                worker.scanning();
             }
             scan(paths, &worker)
         })();

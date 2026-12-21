@@ -28,6 +28,7 @@ pub struct TerminalViewState {
     pub(crate) graphics: crate::panels::terminal::graphics::Display,
     pub(crate) key_actions: key_actions::State,
     pub(crate) bash_startup: bash::Startup,
+    pub(crate) zmodem_rate: Option<(std::time::Instant, crate::panels::transfer_progress::Rate)>,
 }
 
 #[cfg(test)]

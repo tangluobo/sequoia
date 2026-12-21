@@ -1,6 +1,36 @@
+use super::transfer_progress::{self, bytes};
 use crate::tabs::ssh::Workspace;
 use egui::*;
-use tomato_services::files::object_copy::Phase;
+use tomato_services::files::object_copy::{Phase, Snapshot};
+
+pub(super) fn status(ctx: &Context, workspace: &mut Workspace) -> Option<String> {
+    let upload = workspace.upload.as_mut()?;
+    let report = upload.owner.0.snapshot();
+    Some(if upload.owner.0.is_cancelled() {
+        "正在取消…".into()
+    } else if report.phase == Phase::Waiting {
+        "等待其他上传任务结束…".into()
+    } else if report.phase == Phase::Scanning {
+        preparing(&report).into()
+    } else {
+        let speed = upload.rate.update(ctx, report.transferred_payload);
+        let progress = transfer_progress::detail(
+            report.completed_bytes.saturating_add(report.transferred),
+            report.total_bytes,
+            speed,
+        );
+        let count = (report.succeeded + report.failed + 1).min(report.total);
+        format!("{progress} · {count}/{} · {}", report.total, report.current)
+    })
+}
+
+fn preparing(report: &Snapshot) -> &str {
+    if report.transfer_stage.is_empty() {
+        "正在准备文件…"
+    } else {
+        report.transfer_stage
+    }
+}
 
 pub(super) fn render(ctx: &Context, workspace: &mut Workspace) {
     if let Some(upload) = &mut workspace.upload {
@@ -83,7 +113,7 @@ pub(super) fn render(ctx: &Context, workspace: &mut Workspace) {
             } else if report.phase == Phase::Waiting {
                 "等待其他上传任务完成...".into()
             } else if report.phase == Phase::Scanning {
-                "准备上传...".into()
+                preparing(&report).into()
             } else {
                 format!(
                     "正在上传: {} ({}/{})",
@@ -126,10 +156,16 @@ pub(super) fn render(ctx: &Context, workspace: &mut Workspace) {
             } else {
                 "处理中...".into()
             };
+            let rate = if report.phase == Phase::Copying && !cancelled {
+                let speed = upload.rate.update(ctx, report.transferred_payload);
+                format!(" · {}/s", bytes(speed))
+            } else {
+                String::new()
+            };
             label(
                 ui,
                 at(15., 89., width, 13.),
-                &format!("{file} · 总进度 {:.1}%", progress * 100.),
+                &format!("{file} · 总进度 {:.1}%{rate}", progress * 100.),
                 11.,
                 Color32::from_gray(102),
             );
@@ -191,15 +227,4 @@ fn label(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
         galley,
         color,
     );
-}
-fn bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
-    } else {
-        format!("{:.1} GB", bytes as f64 / (1024. * 1024. * 1024.))
-    }
 }

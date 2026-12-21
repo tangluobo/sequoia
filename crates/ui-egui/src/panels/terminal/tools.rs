@@ -346,16 +346,19 @@ pub(crate) fn file_footer(
         );
         x += 18.;
     }
+    let upload = crate::panels::upload_ui::status(ui.ctx(), workspace);
     let error = error.or(match &workspace.file_status {
         Status::Failed(error) => Some(error.as_str()),
         _ => None,
     });
-    let text = error.unwrap_or_else(|| match &workspace.file_status {
-        Status::Connecting => "连接中...",
-        Status::Authentication { .. } => "等待认证",
-        Status::Exited => "连接已断开",
-        _ => section_status(workspace, Section::Files),
-    });
+    let text = error
+        .or(upload.as_deref())
+        .unwrap_or_else(|| match &workspace.file_status {
+            Status::Connecting => "连接中...",
+            Status::Authentication { .. } => "等待认证",
+            Status::Exited => "连接已断开",
+            _ => section_status(workspace, Section::Files),
+        });
     let text = if matches!(connection.kind(), "FTP" | "SFTP") {
         format!(
             "{text}   |   {} ({}@{}:{})",

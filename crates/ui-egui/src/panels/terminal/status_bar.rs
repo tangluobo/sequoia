@@ -1,11 +1,52 @@
 use super::*;
+use crate::panels::transfer_progress::{self, Rate};
+use std::time::Instant;
+use tomato_services::terminal::ssh::zmodem::TransferState;
+
+pub(super) fn zmodem_progress(
+    ctx: &egui::Context,
+    state: &TransferState,
+    rate: &mut Option<(Instant, Rate)>,
+) -> Option<(&'static str, String)> {
+    if let TransferState::Active {
+        upload,
+        file,
+        bytes,
+        total,
+        started,
+    } = state
+    {
+        let label = if *upload {
+            "ZModem 上传中"
+        } else {
+            "ZModem 下载中"
+        };
+        if file.is_empty() {
+            return Some((label, "正在等待远端发送文件…".into()));
+        }
+        let (current, rate) = rate.get_or_insert_with(|| (*started, Rate::default()));
+        if current != started {
+            *current = *started;
+            *rate = Rate::default();
+        }
+        let speed = rate.update(ctx, *bytes);
+        let progress = transfer_progress::detail(*bytes, *total, speed);
+        return Some((label, format!("{progress} · {file}")));
+    }
+    *rate = None;
+    match state {
+        TransferState::ChooseUpload => Some(("ZModem", "等待选择上传文件…".into())),
+        TransferState::ChooseDirectory => Some(("ZModem", "等待选择保存目录…".into())),
+        _ => None,
+    }
+}
 
 pub(super) fn render(
     ui: &Ui,
     bar: egui::Rect,
     connection: &tomato_core::Connection,
     status: &Status,
-    uploading: Option<bool>,
+    progress: Option<(&str, &str)>,
     (operation_error, tool_status): (Option<&str>, Option<&str>),
     toolbar_width: f32,
 ) {
@@ -18,14 +59,7 @@ pub(super) fn render(
     );
     let (label, session_error) = match status {
         Status::Connecting => ("连接中…", None),
-        Status::Ready => (
-            match uploading {
-                Some(true) => "ZModem 上传中...",
-                Some(false) => "ZModem 下载中...",
-                None => "已连接",
-            },
-            None,
-        ),
+        Status::Ready => (progress.map_or("已连接", |(label, _)| label), None),
         Status::Authentication { .. } => ("等待认证", None),
         Status::Exited => ("已断开 · 按回车重连", None),
         Status::Failed(error) => ("未连接 · 按回车重连", Some(error.as_str())),
@@ -48,7 +82,11 @@ pub(super) fn render(
         return;
     }
     let error = operation_error.or(session_error);
-    let detail = error.or(tool_status.filter(|text| !text.is_empty()));
+    let detail = error
+        .or(progress
+            .filter(|_| *status == Status::Ready)
+            .map(|(_, detail)| detail))
+        .or(tool_status.filter(|text| !text.is_empty()));
     let text = if let Some(detail) = detail {
         format!("{label}    {}", detail.lines().next().unwrap_or_default())
     } else if connection.kind() == "TN3270" {

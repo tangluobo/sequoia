@@ -23,6 +23,7 @@ pub enum TransferState {
         file: String,
         bytes: u64,
         total: Option<u64>,
+        started: Instant,
     },
     Completed,
     Failed(String),
@@ -71,6 +72,7 @@ struct Send {
     finished: bool,
     name: String,
     size: u64,
+    pending_bytes: Option<u64>,
 }
 struct Receive {
     machine: Receiver,
@@ -209,6 +211,7 @@ impl Bridge {
                     finished: false,
                     name: String::new(),
                     size: 0,
+                    pending_bytes: None,
                 };
                 send.machine.set_streaming_window(8);
                 send.next_file().await?;
@@ -244,6 +247,7 @@ impl Bridge {
                 file,
                 bytes: 0,
                 total,
+                started: Instant::now(),
             },
             events,
         );
@@ -395,6 +399,12 @@ impl Bridge {
                         let n = bytes.len();
                         channel.data(bytes).await?;
                         s.machine.wire_written(n);
+                        if let Some(sent) = s.pending_bytes.take()
+                            && let Ok(mut target) = state.lock()
+                            && let TransferState::Active { bytes, .. } = &mut *target
+                        {
+                            *bytes = sent;
+                        }
                         false
                     }
                     Action::ReadFile { offset, max_len } => {
@@ -411,11 +421,7 @@ impl Bridge {
                         s.file = Some(file);
                         let n = bytes.len();
                         s.machine.submit_file(&bytes)?;
-                        if let Ok(mut target) = state.lock()
-                            && let TransferState::Active { bytes, .. } = &mut *target
-                        {
-                            *bytes = u64::from(offset.get()) + n as u64;
-                        }
+                        s.pending_bytes = Some(u64::from(offset.get()) + n as u64);
                         false
                     }
                     Action::Event(Event::FileCompleted) => {
@@ -441,6 +447,7 @@ impl Bridge {
                                     file: s.name.clone(),
                                     bytes: 0,
                                     total: Some(s.size),
+                                    started: Instant::now(),
                                 };
                             }
                             false
@@ -477,6 +484,7 @@ impl Bridge {
                                 file: name,
                                 bytes: 0,
                                 total: info.size.map(|n| u64::from(n.get())),
+                                started: Instant::now(),
                             };
                         }
                         r.machine.accept_file_at(0)?;

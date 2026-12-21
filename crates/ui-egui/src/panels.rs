@@ -28,6 +28,7 @@ mod status;
 pub(crate) mod terminal;
 mod tools;
 mod trae;
+pub(crate) mod transfer_progress;
 mod upload_ui;
 pub(crate) mod usb_writer;
 pub(crate) mod window_sync;

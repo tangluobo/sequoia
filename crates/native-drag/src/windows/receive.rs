@@ -22,6 +22,8 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetWindowThreadProcessId,
 };
 
+mod staging;
+
 const MAX_ITEMS: usize = 1000;
 const MAX_ID_LIST: usize = 1024 * 1024;
 
@@ -275,6 +277,15 @@ impl ShellDrop {
     /// Call from a blocking worker, never a UI frame or an OLE drop callback.
     pub fn stage(&self) -> Result<(Vec<PathBuf>, tempfile::TempDir)> {
         let _apartment = Apartment::new()?;
+        let temporary = staging::stage(&self.items()?)?;
+        let paths = std::fs::read_dir(temporary.path())?
+            .map(|entry| Ok(entry?.path()))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!paths.is_empty(), "Shell did not extract any files");
+        Ok((paths, temporary))
+    }
+
+    fn items(&self) -> Result<IShellItemArray> {
         let bytes = &self.0;
         let count = u32::from_le_bytes(bytes[..4].try_into()?) as usize;
         ensure!((1..=MAX_ITEMS).contains(&count), "invalid Shell item count");
@@ -316,33 +327,7 @@ impl ShellDrop {
             })
             .collect::<Result<Vec<_>>>()?;
         let pointers: Vec<_> = absolute.iter().map(|pidl| pidl.0.cast_const()).collect();
-        let items = unsafe { SHCreateShellItemArrayFromIDLists(&pointers)? };
-        let temporary = tempfile::Builder::new().prefix("tomato-drop-").tempdir()?;
-        let path: Vec<_> = temporary
-            .path()
-            .as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        unsafe {
-            let destination: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)?;
-            let operation: IFileOperation =
-                CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-            operation.SetOperationFlags(
-                FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR,
-            )?;
-            operation.CopyItems(&items, &destination)?;
-            operation.PerformOperations()?;
-            ensure!(
-                !operation.GetAnyOperationsAborted()?.as_bool(),
-                "Shell file copy was aborted"
-            );
-        }
-        let paths = std::fs::read_dir(temporary.path())?
-            .map(|entry| Ok(entry?.path()))
-            .collect::<Result<Vec<_>>>()?;
-        ensure!(!paths.is_empty(), "Shell did not extract any files");
-        Ok((paths, temporary))
+        Ok(unsafe { SHCreateShellItemArrayFromIDLists(&pointers)? })
     }
 }
 
@@ -399,6 +384,14 @@ mod tests {
         };
         // The worker uses only the captured item list and creates its own STA.
         std::thread::spawn(move || -> Result<()> {
+            let _apartment = Apartment::new()?;
+            let streamed = tempfile::tempdir()?;
+            staging::stream_items(&drop.items()?, streamed.path())?;
+            assert_eq!(
+                std::fs::read(streamed.path().join("中文.txt"))?,
+                b"selected ZIP entry"
+            );
+            assert!(streamed.path().join("nested/empty.txt").is_file());
             let (paths, lease) = drop.stage()?;
             assert_eq!(paths.len(), 2);
             let root = lease.path().to_owned();
