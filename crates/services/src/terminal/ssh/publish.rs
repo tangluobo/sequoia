@@ -8,8 +8,7 @@ pub(crate) async fn certificate(
     known_hosts: PathBuf,
     directory: &str,
     reload: &str,
-    chain: &[u8],
-    key: &[u8],
+    files: [(&str, &[u8]); 2],
 ) -> Result<()> {
     let (input, mut receiver) = mpsc::channel(1);
     drop(input); // Scheduled deployments cannot answer interactive authentication prompts.
@@ -40,7 +39,6 @@ pub(crate) async fn certificate(
         ))
         .await
         .context("无法创建远程证书目录")?;
-    let files = [("fullchain.pem", chain), ("privkey.pem", key)];
     let uploaded = async {
         for (file, bytes) in files {
             let mut permissions = FileAttributes::empty();
@@ -65,10 +63,15 @@ pub(crate) async fn certificate(
         let _ = sftp.remove_dir(&stage).await;
         return Err(error.context("上传远程证书文件失败"));
     }
-    // Keep the pair together. Leave an uncertain version intact if the SSH
-    // channel disconnects during activation, since it may already be in use.
+    // The remote process keeps the old files until the reload succeeds. Leave
+    // the staging directory alone if the SSH connection drops during activation.
     tools
-        .exec(&activation_script(directory, &version, reload))
+        .exec(&activation_script(
+            directory,
+            &version,
+            reload,
+            files.map(|(name, _)| name),
+        ))
         .await
         .map_err(|_| anyhow::anyhow!("启用远程证书或执行部署命令失败，请检查目标目录和服务命令"))?;
     Ok(())
@@ -78,44 +81,59 @@ fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn activation_script(directory: &str, version: &str, reload: &str) -> String {
+fn activation_script(
+    directory: &str,
+    version: &str,
+    reload: &str,
+    [certificate, private_key]: [&str; 2],
+) -> String {
     format!(
         r#"set -eu
 cd -- {}
 version={}
 reload={}
-link="$version-link"
-cleanup() {{
-    rm -f -- "$link" || :
-    if [ "$(readlink current 2>/dev/null || :)" != "$version" ]; then
-        rm -f -- "$version/fullchain.pem" "$version/privkey.pem" || :
-        rmdir -- "$version" 2>/dev/null || :
+certificate={}
+private_key={}
+previous="$version/previous"
+[ -f "$version/$certificate" ] && [ -f "$version/$private_key" ] || exit 1
+finish() {{
+    status=$?
+    trap - EXIT HUP INT TERM
+    if [ "$status" -ne 0 ]; then
+        restore_failed=0
+        for file in "$certificate" "$private_key"; do
+            [ ! -e "$version/$file" ] || continue
+            if [ -e "$previous/$file" ] || [ -L "$previous/$file" ]; then
+                mv -Tf -- "$previous/$file" "$file" || restore_failed=1
+            else
+                rm -f -- "$file" || restore_failed=1
+            fi
+        done
+        [ "$restore_failed" -eq 0 ] || exit "$status"
     fi
+    rm -f -- "$version/$certificate" "$version/$private_key" "$previous/$certificate" "$previous/$private_key" || :
+    rmdir -- "$previous" "$version" 2>/dev/null || :
+    exit "$status"
 }}
-trap cleanup EXIT
-old=''
-if [ -L current ]; then old=$(readlink current); elif [ -e current ]; then exit 1; fi
-ln -s -- "$version" "$link"
-mv -Tf -- "$link" current
-if [ -n "$reload" ] && ! sh -c "$reload"; then
-    if [ -n "$old" ]; then
-        ln -s -- "$old" "$link"
-        mv -Tf -- "$link" current
-    else
-        rm -f -- current
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+exec 9<.
+flock -w 10 9
+mkdir -- "$previous"
+for file in "$certificate" "$private_key"; do
+    if [ -L "$file" ] || [ -f "$file" ]; then
+        cp -a -- "$file" "$previous/$file"
+    elif [ -e "$file" ]; then
+        exit 1
     fi
-    exit 1
-fi
-case "$old" in
-    .tomato-certificate-*)
-        case "${{old#.tomato-certificate-}}" in
-            ''|*[!0-9a-f]*) ;;
-            *) rm -f -- "$old/fullchain.pem" "$old/privkey.pem" || :; rmdir -- "$old" 2>/dev/null || : ;;
-        esac
-        ;;
-esac"#,
+done
+mv -Tf -- "$version/$certificate" "$certificate"
+mv -Tf -- "$version/$private_key" "$private_key"
+if [ -n "$reload" ]; then sh -c "$reload" 9<&-; fi"#,
         quote(directory),
         quote(version),
-        quote(reload)
+        quote(reload),
+        quote(certificate),
+        quote(private_key),
     )
 }

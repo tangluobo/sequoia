@@ -216,14 +216,16 @@ impl TomatoApp {
         let was_open = state.open;
         if state.open {
             let mut open = true;
-            egui::Window::new("Tomato Cloud · 云端协作")
+            crate::native_dialog::Window::new("Tomato Cloud · 云端协作")
                 .id(egui::Id::new("tomato-cloud"))
                 .open(&mut open)
                 .default_size([980., 760.])
                 .vscroll(true)
                 .min_size([680., 480.])
                 .show(ctx, |ui| {
-                    action = view::show(ui, &mut state, &mut self.icons);
+                    if let Some(next) = view::show(ui, &mut state, &mut self.icons) {
+                        action = Some(next);
+                    }
                 });
             state.open = open;
         }
@@ -241,28 +243,31 @@ impl TomatoApp {
             self.cloud_action(&mut state, action);
         }
         if state.confirm.is_some() {
-            egui::Window::new("确认删除")
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.label("删除后同步到全部成员。请先删除子对象；最近版本仍保留在历史中。");
-                    ui.horizontal(|ui| {
-                        if ui.button("删除").clicked()
-                            && let Some(action) = state.confirm.take()
-                        {
-                            self.cloud_action(&mut state, action)
-                        }
-                        if ui.button("取消").clicked() {
-                            state.confirm = None;
-                        }
-                    });
+            crate::native_dialog::placement::center_window(
+                ctx,
+                crate::native_dialog::Window::new("确认删除"),
+            )
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("删除后同步到全部成员。请先删除子对象；最近版本仍保留在历史中。");
+                ui.horizontal(|ui| {
+                    if ui.button("删除").clicked()
+                        && let Some(action) = state.confirm.take()
+                    {
+                        self.cloud_action(&mut state, action)
+                    }
+                    if ui.button("取消").clicked() {
+                        state.confirm = None;
+                    }
                 });
+            });
         }
         if let Some(error) = state.error.clone() {
-            egui::Window::new("云端协作操作失败")
+            crate::native_dialog::Window::new("云端协作操作失败")
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    ui.label(error);
+                    ui.label(&error);
                     if ui.button("确定").clicked() {
                         state.error = None;
                     }

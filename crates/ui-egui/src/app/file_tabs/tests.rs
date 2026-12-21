@@ -176,7 +176,10 @@ fn file_session_modes_apply_live_save_encrypted_and_preserve_original_defaults_a
         f.app.file_tab_action(&id, Action::Session);
         let bridge = Bridge::new(&f.context);
         bridge.frame(&f.context, vec![], |ctx| f.app.session_config_dialog(ctx));
-        let inherit = egui::pos2(260., bridge.text("默认文件视图:")?.y);
+        let inherit = egui::pos2(
+            bridge.text("使用全局配置")?.x,
+            bridge.text("默认文件视图:")?.y,
+        );
         bridge.click(&f.context, inherit, |ctx| f.app.session_config_dialog(ctx));
         bridge.click(&f.context, bridge.text("详细列表")?, |ctx| {
             f.app.session_config_dialog(ctx)

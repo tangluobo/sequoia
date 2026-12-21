@@ -404,51 +404,57 @@ pub(super) fn render(
         let mut accept = false;
         let mut cancel = false;
         let mut keep = false;
-        egui::Window::new(match dialog {
+        let window = crate::native_dialog::Window::new(match dialog {
             Dialog::Add { .. } => "添加账号",
             Dialog::Rename { .. } => "编辑名称",
             Dialog::Delete { step: 0, .. } => "删除确认",
             Dialog::Delete { .. } => "删除会话",
-        })
-        .collapsible(false)
-        .resizable(false)
-        .show(ui.ctx(), |ui| {
-            match dialog {
-                Dialog::Add { phone, name } => {
-                    ui.label("将当前 User 目录重命名为 User{手机号}，登记为非活动会话");
-                    ui.label("手机号:");
-                    ui.text_edit_singleline(phone);
-                    ui.label("名称:");
-                    ui.text_edit_singleline(name);
-                    if let Some(parent) = snapshot.config.user_dir.parent() {
-                        ui.label(format!(
-                            "归档目录: {}",
-                            parent.join(format!("User{phone}")).display()
-                        ));
+        });
+        let window = if matches!(dialog, Dialog::Delete { .. }) {
+            crate::native_dialog::placement::center_window(ui.ctx(), window)
+        } else {
+            window
+        };
+        window
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                match dialog {
+                    Dialog::Add { phone, name } => {
+                        ui.label("将当前 User 目录重命名为 User{手机号}，登记为非活动会话");
+                        ui.label("手机号:");
+                        ui.text_edit_singleline(phone);
+                        ui.label("名称:");
+                        ui.text_edit_singleline(name);
+                        if let Some(parent) = snapshot.config.user_dir.parent() {
+                            ui.label(format!(
+                                "归档目录: {}",
+                                parent.join(format!("User{phone}")).display()
+                            ));
+                        }
+                    }
+                    Dialog::Rename { name, .. } => {
+                        ui.label("修改会话名称");
+                        ui.text_edit_singleline(name);
+                    }
+                    Dialog::Delete { phone, step, .. } => {
+                        ui.label(if *step == 0 {
+                            format!("确定要删除会话 “{phone}” 吗？")
+                        } else {
+                            format!("是否同时删除该会话的数据目录？ User{phone}")
+                        });
                     }
                 }
-                Dialog::Rename { name, .. } => {
-                    ui.label("修改会话名称");
-                    ui.text_edit_singleline(name);
-                }
-                Dialog::Delete { phone, step, .. } => {
-                    ui.label(if *step == 0 {
-                        format!("确定要删除会话 “{phone}” 吗？")
-                    } else {
-                        format!("是否同时删除该会话的数据目录？ User{phone}")
-                    });
-                }
-            }
-            ui.horizontal(|ui| {
-                accept = ui.add_enabled(!busy, egui::Button::new("确定")).clicked();
-                if matches!(dialog, Dialog::Delete { step: 1, .. }) {
-                    keep = ui
-                        .add_enabled(!busy, egui::Button::new("保留数据目录"))
-                        .clicked();
-                }
-                cancel = ui.button("取消").clicked();
+                ui.horizontal(|ui| {
+                    accept |= ui.add_enabled(!busy, egui::Button::new("确定")).clicked();
+                    if matches!(dialog, Dialog::Delete { step: 1, .. }) {
+                        keep = ui
+                            .add_enabled(!busy, egui::Button::new("保留数据目录"))
+                            .clicked();
+                    }
+                    cancel |= ui.button("取消").clicked();
+                });
             });
-        });
         if accept || keep {
             match dialog {
                 Dialog::Add { phone, name } => {

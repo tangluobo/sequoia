@@ -119,22 +119,25 @@ fn notice(ui: &mut Ui, workspace: &mut Workspace) {
         return;
     };
     let mut close = false;
-    egui::Modal::new(ui.make_persistent_id("storage-error")).show(ui.ctx(), |ui| {
-        ui.set_width(430.);
-        ui.heading("存储操作失败");
-        egui::ScrollArea::vertical()
-            .max_height(260.)
-            .show(ui, |ui| {
-                ui.add(egui::Label::new(message).wrap().selectable(true));
+    let dialog =
+        crate::native_dialog::Modal::new(ui.make_persistent_id("storage-error"), "存储操作失败")
+            .width(450.)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(430.);
+                ui.heading("存储操作失败");
+                egui::ScrollArea::vertical()
+                    .max_height(260.)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(message).wrap().selectable(true));
+                    });
+                let button = ui.button("确定");
+                if std::mem::take(&mut workspace.storage.notice_focus) {
+                    button.request_focus();
+                }
+                close |= button.clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             });
-        let button = ui.button("确定");
-        if std::mem::take(&mut workspace.storage.notice_focus) {
-            button.request_focus();
-        }
-        close = button.clicked()
-            || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    });
-    if close {
+    if close || dialog.cancel_requested() {
         workspace.storage.notice = None;
     }
 }

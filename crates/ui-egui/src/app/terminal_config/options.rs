@@ -1,10 +1,81 @@
 use egui::{Color32, Ui};
 use tomato_core::ssh_terminal::{
     AntiIdle, Appearance, Backspace, CLASSIC, CursorShape, KeyMapping, MAPPABLE_KEYS, Options,
-    TerminalType,
+    PromptStyle, TerminalType,
 };
 mod import_keymap;
 pub(crate) use import_keymap::KeymapImport;
+
+pub(crate) fn environment(
+    ui: &mut Ui,
+    config: &mut tomato_core::ssh_terminal::environment::Environment,
+    show_values: &mut bool,
+) {
+    use tomato_core::ssh_terminal::environment::{MAX_NAME_BYTES, MAX_VALUE_BYTES, MAX_VARIABLES};
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut config.enabled, "连接后自动设置环境变量");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_enabled(
+                config.enabled && !config.variables.is_empty(),
+                egui::Checkbox::new(show_values, "显示变量值"),
+            );
+        });
+    });
+    hint(ui, "重新连接后应用到当前 Bash 会话，值按原样设置。");
+    ui.add_enabled_ui(config.enabled, |ui| {
+        if config.variables.is_empty() {
+            hint(ui, "尚未添加变量");
+        }
+        let value_width = (ui.available_width() - 208.).max(106.);
+        let mut remove = None;
+        if !config.variables.is_empty() {
+            egui::Grid::new("session-environment-variables")
+                .num_columns(3)
+                .spacing([12., 7.])
+                .show(ui, |ui| {
+                    hint(ui, "变量名");
+                    hint(ui, "变量值");
+                    ui.end_row();
+                    for (index, variable) in config.variables.iter_mut().enumerate() {
+                        ui.add_sized(
+                            [128., 28.],
+                            egui::TextEdit::singleline(&mut variable.name)
+                                .id_salt(("variable-name", index))
+                                .char_limit(MAX_NAME_BYTES),
+                        );
+                        ui.add_sized(
+                            [value_width, 28.],
+                            egui::TextEdit::multiline(&mut variable.value)
+                                .id_salt(("variable-value", index))
+                                .desired_rows(1)
+                                .char_limit(MAX_VALUE_BYTES)
+                                .password(!*show_values),
+                        );
+                        if ui.button("删除").clicked() {
+                            remove = Some(index);
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+        if let Some(index) = remove {
+            config.variables.remove(index);
+        }
+        if ui
+            .add_enabled(
+                config.variables.len() < MAX_VARIABLES,
+                egui::Button::new("添加变量"),
+            )
+            .clicked()
+        {
+            config.variables.push(Default::default());
+        }
+    });
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).color(Color32::from_rgb(82, 98, 117)));
+}
 
 pub(crate) fn logon(ui: &mut Ui, config: &mut tomato_core::ssh_terminal::logon::Logon) {
     use tomato_core::ssh_terminal::logon::{MAX_STEPS, Phase, Step};
@@ -25,47 +96,50 @@ pub(crate) fn logon(ui: &mut Ui, config: &mut tomato_core::ssh_terminal::logon::
             );
         });
     }
-    ui.label("按从上到下的顺序匹配提示并发送内容。");
+    hint(ui, "按从上到下的顺序匹配提示并发送内容。");
     let count = config.steps.len();
     let mut remove = None;
     let mut swap = None;
     for (index, step) in config.steps.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
+                let field_width = ((ui.available_width() - 86.) / 2.).max(96.);
                 ui.label("等待");
                 ui.add(
                     egui::TextEdit::singleline(&mut step.expect)
-                        .desired_width(120.)
+                        .desired_width(field_width)
                         .char_limit(512),
                 );
                 ui.label("发送");
                 ui.add(
                     egui::TextEdit::singleline(&mut step.send)
                         .password(step.hidden)
-                        .desired_width(120.)
+                        .desired_width(field_width)
                         .char_limit(4096),
                 );
-                if ui
-                    .add_enabled(index > 0, egui::Button::new("上移"))
-                    .clicked()
-                {
-                    swap = Some((index, index - 1));
-                }
-                if ui
-                    .add_enabled(index + 1 < count, egui::Button::new("下移"))
-                    .clicked()
-                {
-                    swap = Some((index, index + 1));
-                }
             });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut step.hidden, "隐藏发送内容");
                 if shell {
                     ui.checkbox(&mut step.append_return, "追加回车");
                 }
-                if ui.button("删除").clicked() {
-                    remove = Some(index);
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("删除").clicked() {
+                        remove = Some(index);
+                    }
+                    if ui
+                        .add_enabled(index + 1 < count, egui::Button::new("下移"))
+                        .clicked()
+                    {
+                        swap = Some((index, index + 1));
+                    }
+                    if ui
+                        .add_enabled(index > 0, egui::Button::new("上移"))
+                        .clicked()
+                    {
+                        swap = Some((index, index - 1));
+                    }
+                });
             });
         });
         ui.separator();
@@ -81,11 +155,14 @@ pub(crate) fn logon(ui: &mut Ui, config: &mut tomato_core::ssh_terminal::logon::
     {
         config.steps.push(Step::default());
     }
-    ui.label(if shell {
-        "重新连接后生效。终端右键菜单可停止本次自动登录。"
-    } else {
-        "重新连接后生效。遇到未配置的认证提示时继续手动输入。"
-    });
+    hint(
+        ui,
+        if shell {
+            "重新连接后生效。终端右键菜单可停止本次自动登录。"
+        } else {
+            "重新连接后生效。遇到未配置的认证提示时继续手动输入。"
+        },
+    );
 }
 
 pub(crate) fn appearance(ui: &mut Ui, value: &mut Appearance) {
@@ -199,7 +276,13 @@ pub(crate) fn emulation(ui: &mut Ui, options: &mut Options) {
         ui.selectable_value(&mut options.backspace, Backspace::ControlH, "Ctrl+H");
         ui.selectable_value(&mut options.backspace, Backspace::Delete, "DEL");
     });
-    ui.label("终端类型和远端退格设置在重新连接后生效。");
+    ui.horizontal(|ui| {
+        ui.label("Bash 提示符");
+        ui.selectable_value(&mut options.prompt_style, PromptStyle::Bracketed, "方括号");
+        ui.selectable_value(&mut options.prompt_style, PromptStyle::Remote, "远端原样");
+    });
+    ui.checkbox(&mut options.highlight_bash_paste, "沿用 Bash 粘贴高亮设置");
+    hint(ui, "重新连接后生效。");
 }
 
 pub(crate) fn anti_idle(ui: &mut Ui, value: &mut AntiIdle) {
@@ -252,10 +335,13 @@ pub(crate) fn anti_idle(ui: &mut Ui, value: &mut AntiIdle) {
                 ui.label("发送内容");
                 ui.add(egui::TextEdit::singleline(sequence).desired_width(220.));
             });
-            ui.label("支持 \\r、\\n、\\t、\\e 和 \\xNN。内容将发送到远端 Shell。");
+            hint(
+                ui,
+                "支持 \\r、\\n、\\t、\\e 和 \\xNN。内容将发送到远端 Shell。",
+            );
         }
     }
-    ui.label("重新连接后生效。");
+    hint(ui, "重新连接后生效。");
 }
 
 fn interval(ui: &mut Ui, seconds: &mut u32) {
@@ -276,7 +362,7 @@ pub(crate) fn keyboard(ui: &mut Ui, options: &mut Options) {
     let mut remove = None;
     for (index, mapping) in options.key_mappings.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("mapped-key")
                     .width(92.)
                     .selected_text(&mapping.key)
@@ -300,20 +386,23 @@ pub(crate) fn keyboard(ui: &mut Ui, options: &mut Options) {
                         ui.selectable_value(&mut mapping.kind, Kind::Script, "运行脚本");
                         ui.selectable_value(&mut mapping.kind, Kind::Program, "启动程序");
                     });
-                ui.add(
-                    egui::TextEdit::singleline(&mut mapping.sequence)
-                        .desired_width(140.)
-                        .hint_text(if mapping.kind == Kind::Send {
-                            "发送内容"
-                        } else {
-                            "文件路径及参数"
-                        }),
-                );
-                if ui.button("删除").clicked() {
-                    remove = Some(index);
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("删除").clicked() {
+                        remove = Some(index);
+                    }
+                });
             });
+            ui.add(
+                egui::TextEdit::singleline(&mut mapping.sequence)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(if mapping.kind == Kind::Send {
+                        "发送内容"
+                    } else {
+                        "文件路径及参数"
+                    }),
+            );
         });
+        ui.separator();
     }
     if let Some(index) = remove {
         options.key_mappings.remove(index);

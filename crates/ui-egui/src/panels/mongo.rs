@@ -251,10 +251,13 @@ fn render_inner(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     if let Some(confirm) = &view.confirm {
         let mut accept = false;
         let mut cancel = false;
-        egui::Window::new(match confirm {
-            Confirmation::Document => "删除 MongoDB 文档",
-            Confirmation::Index(_) => "删除 MongoDB 索引",
-        })
+        crate::native_dialog::placement::center_window(
+            ui.ctx(),
+            crate::native_dialog::Window::new(match confirm {
+                Confirmation::Document => "删除 MongoDB 文档",
+                Confirmation::Index(_) => "删除 MongoDB 索引",
+            }),
+        )
         .collapsible(false)
         .resizable(false)
         .show(ui.ctx(), |ui| {
@@ -263,10 +266,10 @@ fn render_inner(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
                 Confirmation::Index(name) => format!("确定删除索引 “{name}” 吗？"),
             });
             ui.horizontal(|ui| {
-                accept = ui
+                accept |= ui
                     .add_enabled(!tab.busy, egui::Button::new("确定"))
                     .clicked();
-                cancel = ui.button("取消").clicked();
+                cancel |= ui.button("取消").clicked();
             });
         });
         if accept {

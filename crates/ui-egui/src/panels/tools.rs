@@ -1,7 +1,13 @@
 use super::*;
 
 pub(super) fn status(tool: &ToolState, busy: bool) -> Option<(&str, bool)> {
+    if let Some(view) = &tool.window_sync {
+        return (!view.status.is_empty()).then_some((view.status.as_str(), view.error));
+    }
     match tool.kind.as_str() {
+        kind if kind == tomato_core::catalog::USB_WRITER.0 && !busy && !tool.output.is_empty() => {
+            Some((&tool.output, false))
+        }
         "hosts_file" => tool.hosts.as_ref().and_then(|view| {
             let current = view
                 .status_until
@@ -46,6 +52,17 @@ pub(super) fn tool_panel(
     icons: &mut crate::icons::Icons,
     catalog: &[tomato_core::Connection],
 ) -> Option<Intent> {
+    if let Some(view) = &mut tool.window_sync {
+        return super::window_sync::render(ui, view, catalog);
+    }
+    if tool.kind == tomato_core::catalog::USB_WRITER.0 {
+        return super::usb_writer::render(
+            ui,
+            tool.usb_writer.get_or_insert_with(Default::default),
+            busy,
+            icons,
+        );
+    }
     if let Some(recording) = &mut tool.screen_recording {
         return super::screen_recording::render(ui, recording, busy, _error.as_deref());
     }

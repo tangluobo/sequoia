@@ -154,7 +154,7 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
             view.window.is_none(),
             tab.error.as_deref(),
         );
-        egui::Window::new(if failed {
+        crate::native_dialog::Window::new(if failed {
             "远程桌面连接失败"
         } else {
             "远程桌面认证"

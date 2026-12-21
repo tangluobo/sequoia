@@ -147,7 +147,7 @@ pub(super) fn render(ctx: &Context, workspace: &mut Workspace) {
     }
     if let Some(report) = workspace.upload_report.clone() {
         let mut dismiss = false;
-        Window::new(if report.phase == Phase::Failed {
+        crate::native_dialog::Window::new(if report.phase == Phase::Failed {
             "上传失败"
         } else {
             "部分上传失败"

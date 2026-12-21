@@ -42,3 +42,8 @@ minimized. CancelClose keeps the child. WGPU also delivers commands for survivin
 viewports if the currently rendered child was already pruned, so parent Close
 commands are not discarded by the early return. Debug diagnostics identify native
 viewport retirement without including connection credentials.
+
+Windows WGPU immediate viewports forward move events to the platform adapter
+and skip the repaint request caused by position-only changes. The compositor
+moves the existing surface. Resize, DPI and input events still schedule their
+regular repaints, and the next UI frame reads the current window bounds.

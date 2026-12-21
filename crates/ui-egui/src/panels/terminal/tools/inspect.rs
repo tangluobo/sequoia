@@ -58,6 +58,17 @@ pub(super) fn render(
     let mut action = None;
     let mut message = None;
     let mut error = None;
+    let waiting = workspace.inspector.is_none().then(|| {
+        operation_error
+            .unwrap_or_else(|| {
+                if busy {
+                    "正在读取容器属性…"
+                } else {
+                    section_status(workspace, Section::Docker)
+                }
+            })
+            .to_owned()
+    });
     let content = egui::Rect::from_min_max(header.left_bottom(), footer.right_top());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content));
     child.set_clip_rect(ui.clip_rect().intersect(content));
@@ -72,6 +83,8 @@ pub(super) fn render(
                     ui.set_min_width((content.width() - 40.).max(620.));
                     if let Some(inspector) = &mut workspace.inspector {
                         body(ui, inspector, busy, &mut action, &mut message, &mut error);
+                    } else if let Some(waiting) = &waiting {
+                        ui.label(waiting);
                     }
                 });
         });
@@ -145,6 +158,8 @@ fn body(
                 ui.end_row();
             }
         });
+    widgets::section(ui, "挂载");
+    widgets::detail(ui, "挂载", &inspector.details[2]);
     widgets::section(ui, "重启策略");
     ui.vertical(|ui|{ui.spacing_mut().item_spacing.y=6.;
     ui.push_id("inspect-restart", |ui| {
@@ -229,10 +244,11 @@ fn body(
         ),
     );
     });
-    for (label, text) in ["端口映射", "环境变量", "挂载", "网络"]
-        .into_iter()
-        .zip(&inspector.details)
-    {
+    for (label, text) in [
+        ("端口映射", &inspector.details[0]),
+        ("环境变量", &inspector.details[1]),
+        ("网络", &inspector.details[3]),
+    ] {
         widgets::section(ui, label);
         widgets::detail(ui, label, text);
     }

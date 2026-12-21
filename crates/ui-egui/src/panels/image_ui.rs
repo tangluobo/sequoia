@@ -11,6 +11,9 @@ pub(super) fn render(ctx: &egui::Context, workspace: &mut Workspace) {
         if preview.closed {
             continue;
         }
+        if !preview.confirm_delete {
+            preview.confirm_positioned = false;
+        }
         let id = egui::ViewportId::from_hash_of(("file-image", &preview.id));
         let capture = ctx
             .data(|data| data.get_temp::<bool>(egui::Id::new("tomato-image-fixture")))
@@ -112,7 +115,7 @@ pub(super) fn render(ctx: &egui::Context, workspace: &mut Workspace) {
             continue;
         }
         if preview.confirm_delete {
-            confirm(ctx, preview);
+            confirm(ctx, id, preview);
         }
         if preview.notice.is_some() {
             notice(ctx, preview);
@@ -288,42 +291,46 @@ fn ready(ui: &mut egui::Ui, preview: &mut Preview) {
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
     }
 }
-fn confirm(ctx: &egui::Context, preview: &mut Preview) {
-    ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of(("image-delete", &preview.id)),
-        egui::ViewportBuilder::default()
-            .with_title("删除确认")
-            .with_inner_size([380., 130.])
-            .with_resizable(false),
-        |ui, _| {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0., Color32::from_gray(244));
-            egui::Frame::new().inner_margin(15).show(ui, |ui| {
-                ui.label(format!(
-                    "确定要删除文件 \"{}\" 吗？",
-                    preview.items[preview.index].name
-                ));
-                ui.add_space(20.);
-                ui.horizontal(|ui| {
-                    if ui.button("确定").clicked() {
-                        preview.action = Some(PreviewAction::Delete);
-                        preview.confirm_delete = false;
-                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-                    }
-                    if ui.button("取消").clicked() {
-                        preview.confirm_delete = false;
-                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-                    }
-                });
+fn confirm(ctx: &egui::Context, preview_viewport: egui::ViewportId, preview: &mut Preview) {
+    use crate::native_dialog::placement;
+    let id = egui::ViewportId::from_hash_of(("image-delete", &preview.id));
+    let size = egui::vec2(380., 130.);
+    let builder = egui::ViewportBuilder::default()
+        .with_title("删除确认")
+        .with_inner_size(size)
+        .with_resizable(false);
+    let owner = placement::owner_rect(ctx, preview_viewport);
+    let builder = placement::prepare(ctx, id, builder, !preview.confirm_positioned, owner, size);
+    preview.confirm_positioned = true;
+    ctx.show_viewport_immediate(id, builder, |ui, _| {
+        placement::correct(ui, id);
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0., Color32::from_gray(244));
+        egui::Frame::new().inner_margin(15).show(ui, |ui| {
+            ui.label(format!(
+                "确定要删除文件 \"{}\" 吗？",
+                preview.items[preview.index].name
+            ));
+            ui.add_space(20.);
+            ui.horizontal(|ui| {
+                if ui.button("确定").clicked() {
+                    preview.action = Some(PreviewAction::Delete);
+                    preview.confirm_delete = false;
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                }
+                if ui.button("取消").clicked() {
+                    preview.confirm_delete = false;
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                }
             });
-            if ui.input(|input| {
-                input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
-            }) {
-                preview.confirm_delete = false;
-                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-            }
-        },
-    );
+        });
+        if ui.input(|input| {
+            input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
+        }) {
+            preview.confirm_delete = false;
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+    });
 }
 fn notice(ctx: &egui::Context, preview: &mut Preview) {
     let Some((title, text)) = preview.notice.clone() else {

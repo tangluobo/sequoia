@@ -52,8 +52,13 @@ pub(super) fn render(
             Edit::Remove { .. } => "确认删除",
             Edit::ConfirmStart => "启动服务",
         };
-        egui::Window::new(title)
-            .id(egui::Id::new("server-config-dialog"))
+        let window = crate::native_dialog::Window::new(title);
+        let window = if matches!(edit, Edit::Remove { .. } | Edit::ConfirmStart) {
+            crate::native_dialog::placement::center_window(ui.ctx(), window)
+        } else {
+            window.id(egui::Id::new("server-config-dialog"))
+        };
+        window
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {

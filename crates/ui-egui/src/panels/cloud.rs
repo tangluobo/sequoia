@@ -2,13 +2,15 @@ use super::remote_table::{button, table, text};
 use super::*;
 use crate::tabs::cloud::{Page, State};
 use tomato_services::cloud::{Action, Record, certificate::renewal, certificate_domain};
+mod certificate_settings;
+mod notifications;
+
 pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -> Option<Intent> {
     let Panel::Cloud { connection, view } = &mut tab.panel else {
         return None;
     };
     let mut action = None;
-    let mut command = None;
-    if view.certificate.is_none() {
+    if view.settings.is_none() {
         action = view.followup.take();
         if view.certificate_refresh && !tab.busy {
             view.certificate_refresh = false;
@@ -17,13 +19,20 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
             }
         }
     }
-    if !view.loaded && action.is_none() && view.certificate.is_none() {
+    if !view.loaded && action.is_none() && view.settings.is_none() {
         action = view.action();
     }
     ui.spacing_mut().item_spacing.y = 0.;
-    ui.add_enabled_ui(!tab.busy && view.certificate.is_none(), |ui| {
+    ui.add_enabled_ui(!tab.busy && view.settings.is_none(), |ui| {
+        let records = matches!(view.page, Page::Records(_));
+        if records {
+            ui.add_space(6.);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
+            if records {
+                ui.add_space(4.);
+            }
             let title = match &view.page {
                 Page::Products => connection.name.clone(),
                 Page::Instances(_) => "云服务器实例".into(),
@@ -31,15 +40,10 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
                 Page::Records(domain) => format!("子域名（解析记录）- {domain}"),
                 Page::Properties => "属性".into(),
             };
-            ui.label(RichText::new(title).size(13.).strong());
-            if matches!(view.page, Page::Records(_)) {
-                if button(ui, "申请证书", false).clicked()
-                    && let Page::Records(domain) = &view.page
-                {
-                    let domain = domain.clone();
-                    view.certificate(&domain, &domain, connection.text("certificateEmail"));
-                }
-                if button(ui, "添加", false).clicked() {
+            ui.add(egui::Label::new(RichText::new(title).size(13.).strong()).truncate());
+            if let Page::Records(domain) = &view.page {
+                let domain = domain.clone();
+                if button(ui, "添加", true).clicked() {
                     view.record = Some(Record {
                         rr: "@".into(),
                         kind: "A".into(),
@@ -48,6 +52,28 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
                         line: "default".into(),
                         ..Default::default()
                     });
+                }
+                let managed = view.rows.iter().any(|row| {
+                    row["certificateManaged"] == true
+                        && certificate_domain(&text(row, "rr"), &domain)
+                            .eq_ignore_ascii_case(&domain)
+                });
+                if button(
+                    ui,
+                    if managed {
+                        "证书管理"
+                    } else {
+                        "申请证书"
+                    },
+                    false,
+                )
+                .clicked()
+                {
+                    if managed {
+                        view.manage_certificate(domain);
+                    } else {
+                        view.certificate(&domain, &domain, connection.text("certificateEmail"));
+                    }
                 }
             }
             if matches!(view.page, Page::Instances(_)) {
@@ -61,6 +87,9 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
                 action = view.action();
             }
         });
+        if records {
+            ui.add_space(6.);
+        }
         ui.separator();
         match &view.page {
             Page::Products => {
@@ -115,22 +144,9 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
                 }
             }
             Page::Domains => {
-                if let Some((i, event)) = table(
-                    ui,
-                    &view.rows,
-                    &mut view.selected,
-                    &[
-                        ("域名", "domainName", 300.),
-                        ("实例ID", "instanceId", 240.),
-                        ("状态", "status", 100.),
-                        ("证书状态", "certificateStatus", 145.),
-                        ("证书到期时间", "certificateExpiry", 178.),
-                        ("操作", "@actions", 90.),
-                    ],
-                    30.,
-                    &["申请证书"],
-                    &["打开", "申请证书", "刷新"],
-                ) {
+                if let Some((i, event)) =
+                    super::remote_table::dns_domains(ui, &view.rows, &mut view.selected)
+                {
                     let domain = text(&view.rows[i], "domainName");
                     match event.as_str() {
                         "打开" if !domain.is_empty() => {
@@ -142,6 +158,7 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
                         "申请证书" if !domain.is_empty() => {
                             view.certificate(&domain, &domain, connection.text("certificateEmail"));
                         }
+                        "证书管理" if !domain.is_empty() => view.manage_certificate(domain),
                         "刷新" => action = view.action(),
                         _ => {}
                     }
@@ -149,26 +166,9 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
             }
             Page::Records(domain) => {
                 let domain = domain.clone();
-                if let Some((i, event)) = table(
-                    ui,
-                    &view.rows,
-                    &mut view.selected,
-                    &[
-                        ("主机记录", "rr", 120.),
-                        ("记录类型", "type", 70.),
-                        ("记录值", "value", 200.),
-                        ("TTL", "ttl", 55.),
-                        ("解析线路", "line", 80.),
-                        ("状态", "status", 55.),
-                        ("DDNS", "ddns", 60.),
-                        ("证书状态", "certificateStatus", 145.),
-                        ("证书到期时间", "certificateExpiry", 178.),
-                        ("操作", "@actions", 210.),
-                    ],
-                    34.,
-                    &["申请证书", "修改", "删除"],
-                    &["申请证书", "修改", "删除"],
-                ) {
+                if let Some((i, event)) =
+                    super::remote_table::dns_records(ui, &view.rows, &mut view.selected)
+                {
                     let row = &view.rows[i];
                     let record = serde_json::from_value::<Record>(row.clone()).unwrap_or_default();
                     match event.as_str() {
@@ -185,6 +185,9 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
                             let name = certificate_domain(&record.rr, &domain);
                             view.certificate(&name, &domain, connection.text("certificateEmail"));
                         }
+                        "证书管理" => {
+                            view.manage_certificate(certificate_domain(&record.rr, &domain))
+                        }
                         _ => {}
                     }
                 }
@@ -192,35 +195,29 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
         }
     });
     record_dialog(ui.ctx(), view, tab.busy, &mut action);
-    certificate_dialog(
-        ui.ctx(),
-        connection,
-        view,
-        catalog,
-        tab.busy,
-        &mut command,
-        &mut tab.error,
-    );
+    let command = certificate_settings::render(ui.ctx(), &connection.id, view, catalog, tab.busy);
     if let Some(record) = &view.delete {
         let record = record.clone();
         let mut remove = false;
         let mut cancel = false;
-        egui::Window::new("确认删除")
-            .id(ui.id().with("delete-record"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
-                ui.label(format!(
-                    "确定删除解析记录 {} ({})？",
-                    record.rr, record.kind
-                ));
-                ui.horizontal(|ui| {
-                    remove = ui
-                        .add_enabled(!tab.busy, egui::Button::new("确定"))
-                        .clicked();
-                    cancel = ui.button("取消").clicked();
-                });
+        crate::native_dialog::placement::center_window(
+            ui.ctx(),
+            crate::native_dialog::Window::new("确认删除").id(ui.id().with("delete-record")),
+        )
+        .collapsible(false)
+        .resizable(false)
+        .show(ui.ctx(), |ui| {
+            ui.label(format!(
+                "确定删除解析记录 {} ({})？",
+                record.rr, record.kind
+            ));
+            ui.horizontal(|ui| {
+                remove |= ui
+                    .add_enabled(!tab.busy, egui::Button::new("确定"))
+                    .clicked();
+                cancel |= ui.button("取消").clicked();
             });
+        });
         if cancel {
             view.delete = None;
         }
@@ -235,7 +232,7 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
         return Some(Intent::command(command));
     }
     if !tab.busy
-        && view.certificate.is_none()
+        && view.settings.is_none()
         && let Some(action) = action
     {
         // Initialization errors wait for explicit refresh instead of replaying every frame.
@@ -257,7 +254,7 @@ fn record_dialog(ctx: &egui::Context, view: &mut State, busy: bool, action: &mut
     let mut apply = false;
     let mut cancel = false;
     let mut open = true;
-    egui::Window::new(if record.record_id.is_empty() {
+    crate::native_dialog::Window::new(if record.record_id.is_empty() {
         "添加解析记录"
     } else {
         "修改解析记录"
@@ -319,8 +316,8 @@ fn record_dialog(ctx: &egui::Context, view: &mut State, busy: bool, action: &mut
                     }
                 });
             ui.horizontal(|ui| {
-                apply = button(ui, "确定", true).clicked();
-                cancel = button(ui, "取消", false).clicked();
+                apply |= button(ui, "确定", true).clicked();
+                cancel |= button(ui, "取消", false).clicked();
             });
         });
     });
@@ -334,18 +331,16 @@ fn record_dialog(ctx: &egui::Context, view: &mut State, busy: bool, action: &mut
         view.record = None;
     }
 }
-fn certificate_dialog(
+pub(crate) fn certificate_request_window(
     ctx: &egui::Context,
-    connection: &tomato_core::Connection,
-    view: &mut State,
+    tab: &mut Tab,
     catalog: &[tomato_core::Connection],
-    busy: bool,
-    command: &mut Option<Command>,
-    error: &mut Option<String>,
-) {
-    let Some(dialog) = &mut view.certificate else {
-        return;
+) -> Option<Command> {
+    let Panel::Cloud { connection, view } = &mut tab.panel else {
+        return None;
     };
+    let dialog = view.certificate.as_mut()?;
+    let busy = view.control.is_some();
     let mut open = true;
     let mut apply = false;
     let mut cancel = false;
@@ -354,19 +349,17 @@ fn certificate_dialog(
         .iter()
         .filter(|c| matches!(c.kind(), "S3" | "ALIYUN_OSS"))
         .collect();
-    let hosts: Vec<_> = catalog
-        .iter()
-        .filter(|c| matches!(c.kind(), "SSH" | "SFTP"))
-        .collect();
+    let hosts = certificate_settings::hosts(catalog);
     if dialog.selected_storage.is_empty()
         && let Some(c) = stores.first()
     {
         dialog.selected_storage = c.id.clone();
     }
     let r = &mut dialog.request;
+    let mut notification = Ok(notifications::Prepared::default());
     let form_height = (ctx.content_rect().height() - 160.).clamp(96., 620.);
-    egui::Window::new("申请 TLS 证书")
-        .id(egui::Id::new("certificate-request"))
+    crate::native_dialog::Window::new("申请 TLS 证书")
+        .id(egui::Id::new(("certificate-request", &tab.id)))
         .default_pos(ctx.content_rect().center() - egui::vec2(280., 310.))
         .open(&mut open)
         .collapsible(false)
@@ -426,116 +419,112 @@ fn certificate_dialog(
                                 ui.label("证书续期：");
                                 ui.checkbox(&mut dialog.auto_renew, "到期前三天自动续期");
                                 ui.end_row();
-                                ui.label("自动部署：");
-                                if ui.checkbox(&mut dialog.auto_deploy, "签发和续期后通过 SSH 发布").changed()
-                                {
-                                    dialog.storage_copy = !dialog.auto_deploy;
-                                }
-                                ui.end_row();
-                                if dialog.auto_deploy {
-                                    ui.label("SSH 主机：");
-                                    egui::ComboBox::from_id_salt("certificate-ssh")
-                                        .selected_text(hosts.iter().find(|c| c.id == dialog.deployment.ssh_id).map_or("请选择 SSH 主机", |c| c.name.as_str()))
-                                        .show_ui(ui, |ui| {
-                                            for c in &hosts {
-                                                ui.selectable_value(&mut dialog.deployment.ssh_id, c.id.clone(), &c.name);
-                                            }
-                                        });
-                                    ui.end_row();
-                                    ui.label("远程目录：");
-                                    ui.add_sized([322., 24.], TextEdit::singleline(&mut dialog.deployment.directory).hint_text("例如 /etc/nginx/certs/example.com"));
-                                    ui.end_row();
-                                    ui.label("部署后命令：");
-                                    ui.add_sized([322., 24.], TextEdit::singleline(&mut dialog.deployment.reload_command).hint_text("留空则仅发布文件"));
-                                    ui.end_row();
-                                    ui.label("");
-                                    ui.add_sized([322., 36.], egui::Label::new("部署路径：current/fullchain.pem 和 current/privkey.pem").wrap());
-                                    ui.end_row();
-                                }
                                 ui.label("对象存储：");
                                 ui.checkbox(&mut dialog.storage_copy, "保存一份到 S3/OSS");
                                 ui.end_row();
                                 if dialog.storage_copy {
-                                ui.label("S3/OSS：");
-                                egui::ComboBox::from_id_salt("certificate-storage")
-                                    .selected_text(
-                                        stores
-                                            .iter()
-                                            .find(|c| c.id == dialog.selected_storage)
-                                            .map_or("请选择存储连接", |c| c.name.as_str()),
-                                    )
-                                    .show_ui(ui, |ui| {
-                                        for c in &stores {
-                                            ui.selectable_value(
-                                                &mut dialog.selected_storage,
-                                                c.id.clone(),
-                                                &c.name,
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
-                                ui.label("Bucket：");
-                                ui.horizontal(|ui| {
-                                    ui.add_sized([210., 24.], TextEdit::singleline(&mut r.bucket));
-                                    if dialog.bucket_task.is_some() {
-                                        ui.spinner();
-                                    }
-                                    reload_buckets = ui
-                                        .add_enabled(
-                                            dialog.bucket_task.is_none()
-                                                && !dialog.selected_storage.is_empty(),
-                                            egui::Button::new("刷新").small(),
+                                    ui.label("S3/OSS：");
+                                    egui::ComboBox::from_id_salt("certificate-storage")
+                                        .selected_text(
+                                            stores
+                                                .iter()
+                                                .find(|c| c.id == dialog.selected_storage)
+                                                .map_or("请选择存储连接", |c| {
+                                                    c.name.as_str()
+                                                }),
                                         )
-                                        .on_hover_text("从存储连接读取 Bucket 列表")
-                                        .clicked();
-                                    egui::ComboBox::from_id_salt("certificate-bucket")
-                                        .selected_text("选择")
                                         .show_ui(ui, |ui| {
-                                            for s in &dialog.buckets {
-                                                ui.selectable_value(&mut r.bucket, s.clone(), s);
+                                            for c in &stores {
+                                                ui.selectable_value(
+                                                    &mut dialog.selected_storage,
+                                                    c.id.clone(),
+                                                    &c.name,
+                                                );
                                             }
                                         });
-                                });
-                                ui.end_row();
-                                ui.label("保存目录：");
-                                ui.text_edit_singleline(&mut r.prefix);
-                                ui.end_row();
-                                ui.label("服务器类型：");
-                                ui.vertical(|ui| {
-                                    for line in [
-                                        ["Nginx", "Apache", "Tomcat (PFX)"],
-                                        ["IIS (PFX)", "Java JKS", "通用 PEM"],
-                                    ] {
-                                        ui.horizontal(|ui| {
-                                            for s in line {
-                                                let mut checked =
-                                                    r.server_types.iter().any(|v| v == s);
-                                                if ui.checkbox(&mut checked, s).changed() {
-                                                    r.server_types.retain(|v| v != s);
-                                                    if checked {
-                                                        r.server_types.push(s.into());
+                                    ui.end_row();
+                                    ui.label("Bucket：");
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [210., 24.],
+                                            TextEdit::singleline(&mut r.bucket),
+                                        );
+                                        if dialog.bucket_task.is_some() {
+                                            ui.spinner();
+                                        }
+                                        reload_buckets = ui
+                                            .add_enabled(
+                                                dialog.bucket_task.is_none()
+                                                    && !dialog.selected_storage.is_empty(),
+                                                egui::Button::new("刷新").small(),
+                                            )
+                                            .on_hover_text("从存储连接读取 Bucket 列表")
+                                            .clicked();
+                                        egui::ComboBox::from_id_salt("certificate-bucket")
+                                            .selected_text("选择")
+                                            .show_ui(ui, |ui| {
+                                                for s in &dialog.buckets {
+                                                    ui.selectable_value(
+                                                        &mut r.bucket,
+                                                        s.clone(),
+                                                        s,
+                                                    );
+                                                }
+                                            });
+                                    });
+                                    ui.end_row();
+                                    ui.label("保存目录：");
+                                    ui.text_edit_singleline(&mut r.prefix);
+                                    ui.end_row();
+                                    ui.label("服务器类型：");
+                                    ui.vertical(|ui| {
+                                        for line in [
+                                            ["Nginx", "Apache", "Tomcat (PFX)"],
+                                            ["IIS (PFX)", "Java JKS", "通用 PEM"],
+                                        ] {
+                                            ui.horizontal(|ui| {
+                                                for s in line {
+                                                    let mut checked =
+                                                        r.server_types.iter().any(|v| v == s);
+                                                    if ui.checkbox(&mut checked, s).changed() {
+                                                        r.server_types.retain(|v| v != s);
+                                                        if checked {
+                                                            r.server_types.push(s.into());
+                                                        }
                                                     }
                                                 }
-                                            }
-                                        });
-                                    }
-                                });
-                                ui.end_row();
-                                ui.label("输出方式：");
-                                ui.horizontal(|ui| {
-                                    ui.radio_value(&mut r.zip_package, true, "文件（ZIP 压缩包）");
-                                    ui.radio_value(&mut r.zip_package, false, "目录");
-                                });
-                                ui.end_row();
-                                ui.label("证书密码：");
-                                ui.add(
-                                    TextEdit::singleline(&mut r.keystore_password).password(true),
-                                );
-                                ui.end_row();
+                                            });
+                                        }
+                                    });
+                                    ui.end_row();
+                                    ui.label("输出方式：");
+                                    ui.horizontal(|ui| {
+                                        ui.radio_value(
+                                            &mut r.zip_package,
+                                            true,
+                                            "文件（ZIP 压缩包）",
+                                        );
+                                        ui.radio_value(&mut r.zip_package, false, "目录");
+                                    });
+                                    ui.end_row();
+                                    ui.label("证书密码：");
+                                    ui.add(
+                                        TextEdit::singleline(&mut r.keystore_password)
+                                            .password(true),
+                                    );
+                                    ui.end_row();
                                 }
                                 ui.label("");
                                 ui.checkbox(&mut dialog.tos, "我同意所选证书颁发机构的服务条款");
                                 ui.end_row();
+                                certificate_settings::deployment_fields(
+                                    ui,
+                                    &mut dialog.auto_deploy,
+                                    &mut dialog.deployment,
+                                    &hosts,
+                                    &r.domain,
+                                );
+                                notifications::fields(ui, &mut dialog.notification);
                             });
                     });
                     if let Some(control) = &view.control {
@@ -559,7 +548,9 @@ fn certificate_dialog(
                             "请先创建一个 S3 或阿里云 OSS 连接。",
                         );
                     }
-                    if dialog.storage_copy && let Some(error) = &dialog.bucket_error {
+                    if dialog.storage_copy
+                        && let Some(error) = &dialog.bucket_error
+                    {
                         ui.colored_label(
                             Color32::from_rgb(200, 70, 70),
                             format!("{error}。可手动填写 Bucket。"),
@@ -580,16 +571,22 @@ fn certificate_dialog(
                 ui.label(progress);
             }
             ui.separator();
+            notification = notifications::prepare(&dialog.notification);
             ui.horizontal(|ui| {
                 let reason = if busy {
                     Some("正在处理，请稍候")
                 } else if !dialog.storage_copy && !dialog.auto_deploy {
                     Some("请选择自动部署或 S3/OSS 保存")
-                } else if dialog.auto_deploy && !hosts.iter().any(|c| c.id == dialog.deployment.ssh_id) {
-                    Some("请选择保存的 SSH 主机")
-                } else if dialog.auto_deploy && !renewal::valid_directory(&dialog.deployment.directory) {
-                    Some("请填写有效的远程绝对目录")
-                } else if dialog.storage_copy && !stores.iter().any(|c| c.id == dialog.selected_storage) {
+                } else if dialog.auto_deploy
+                    && let Some(reason) =
+                        certificate_settings::deployment_error(&dialog.deployment, &hosts)
+                {
+                    Some(reason)
+                } else if let Err(error) = &notification {
+                    Some(error.as_str())
+                } else if dialog.storage_copy
+                    && !stores.iter().any(|c| c.id == dialog.selected_storage)
+                {
                     Some("请选择 S3 或 OSS 存储连接")
                 } else if dialog.storage_copy && dialog.buckets_for != dialog.selected_storage {
                     Some("正在切换存储连接")
@@ -609,8 +606,8 @@ fn certificate_dialog(
                     None
                 };
                 let response = ui.add_enabled(reason.is_none(), egui::Button::new("申请"));
-                apply = response.clicked();
-                cancel = ui.button("取消").clicked();
+                apply |= response.clicked();
+                cancel |= ui.button("取消").clicked();
                 if let Some(reason) = reason {
                     ui.label(reason);
                 }
@@ -621,9 +618,10 @@ fn certificate_dialog(
             c.cancel();
         }
         view.certificate = None;
-        return;
+        return None;
     }
     if apply {
+        let notification = notification.ok()?;
         dialog.issue_error = None;
         let mut request = r.clone();
         if !dialog.storage_copy {
@@ -634,8 +632,7 @@ fn certificate_dialog(
         let notify = ctx.clone();
         let control = tomato_services::backup::Control::new(move || notify.request_repaint());
         view.control = Some(control.clone());
-        *error = None;
-        *command = Some(Command::Certificate {
+        return Some(Command::Certificate {
             connection: connection.clone(),
             request: Box::new(request),
             renewal: Some((
@@ -643,18 +640,18 @@ fn certificate_dialog(
                 renewal::Options {
                     auto_renew: dialog.auto_renew,
                     deployment: dialog.auto_deploy.then(|| dialog.deployment.clone()),
+                    webhook: None,
+                    notification: notification.target,
+                    message_template: notification.message_template,
                 },
             )),
             control: Some(control),
         });
-        return;
     }
-    if !dialog.storage_copy {
-        return;
+    if busy || !dialog.storage_copy {
+        return None;
     }
-    let Some(storage) = stores.iter().find(|c| c.id == dialog.selected_storage) else {
-        return;
-    };
+    let storage = stores.iter().find(|c| c.id == dialog.selected_storage)?;
     let storage_changed = dialog.buckets_for != storage.id;
     if storage_changed {
         r.bucket = storage.text("bucket").trim().into();
@@ -665,20 +662,19 @@ fn certificate_dialog(
         dialog.bucket_error = None;
         dialog.issue_error = None;
     }
-    let lookup = !busy
-        && (reload_buckets
-            || (storage_changed && r.bucket.is_empty() && !storage.text("password").is_empty()));
+    let lookup = reload_buckets
+        || (storage_changed && r.bucket.is_empty() && !storage.text("password").is_empty());
     if !lookup {
-        return;
+        return None;
     }
     let mut storage = (**storage).clone();
     if storage.text("password").is_empty() && r.storage.id == storage.id {
         storage.set("password", r.storage.text("password"));
     }
     dialog.bucket_error = None;
-    *command = Some(Command::CloudBuckets {
+    Some(Command::CloudBuckets {
         connection: storage,
-    });
+    })
 }
 fn eab_required(r: &tomato_services::cloud::certificate::Request) -> bool {
     !r.certificate_authority.starts_with("Let's Encrypt")

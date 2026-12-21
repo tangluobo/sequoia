@@ -2,7 +2,18 @@
 use super::*;
 pub(super) fn show(ui: &mut Ui, dialog: &mut Dialog, blocked: bool) -> (bool, bool) {
     let (mut accept, mut cancel) = (false, false);
-    egui::Modal::new(ui.make_persistent_id("ssh-dialog")).show(ui.ctx(), |ui| {
+    let id = ui.make_persistent_id("ssh-dialog");
+    let modal = if dialog.confirm.is_some() {
+        crate::native_dialog::placement::center_modal(ui.ctx(), id, &dialog.title)
+    } else {
+        crate::native_dialog::Modal::new(id, &dialog.title)
+    };
+    let width = if storage_action(dialog).is_some() {
+        440.
+    } else {
+        340.
+    };
+    let response = modal.width(width).show(ui.ctx(), |ui| {
         ui.set_width(if storage_action(dialog).is_some() {
             420.
         } else {
@@ -79,7 +90,7 @@ pub(super) fn show(ui: &mut Ui, dialog: &mut Dialog, blocked: bool) -> (bool, bo
             }
             accept |= button.clicked();
             if !matches!(dialog.kind, Form::Notice) {
-                cancel = ui.button("取消").clicked();
+                cancel |= ui.button("取消").clicked();
             }
         });
         dialog.focus = false;
@@ -89,6 +100,7 @@ pub(super) fn show(ui: &mut Ui, dialog: &mut Dialog, blocked: bool) -> (bool, bo
         }
         accept &= !blocked && validation.is_none();
     });
+    cancel |= response.cancel_requested();
     (accept && !cancel, cancel)
 }
 fn storage_fields(ui: &mut Ui, dialog: &mut Dialog, blocked: bool) -> bool {

@@ -36,8 +36,14 @@ impl Inspector {
         }
         let name = string("/Name");
         let status = string("/State/Status");
-        let mut command = string("/Config/Path");
-        if let Some(args) = value.pointer("/Config/Args").and_then(Value::as_array) {
+        let mut command = string("/Path");
+        let args_path = if command.is_empty() {
+            command = string("/Config/Path");
+            "/Config/Args"
+        } else {
+            "/Args"
+        };
+        if let Some(args) = value.pointer(args_path).and_then(Value::as_array) {
             for arg in args.iter().filter_map(Value::as_str) {
                 if !command.is_empty() {
                     command.push(' ');
@@ -88,6 +94,21 @@ impl Inspector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn docker_inspect_reads_the_command_and_named_read_only_mounts() {
+        let inspector = Inspector::new(
+            "fixture".into(),
+            serde_json::json!({
+                "Name":"/web", "Path":"/bin/sh", "Args":["-c", "exec nginx"],
+                "Mounts":[{"Type":"volume","Name":"web-data","Source":"/volumes/web-data", "Destination":"/srv", "Mode":"z", "RW":false}]
+            }),
+        );
+        assert_eq!(inspector.info[5], "/bin/sh -c exec nginx");
+        assert_eq!(
+            inspector.details[2],
+            "web-data · /volumes/web-data -> /srv (ro, z, volume)"
+        );
+    }
     #[test]
     fn original_container_sections_and_unlimited_fields_are_preserved() {
         let value = serde_json::json!({"Name":"/web","Id":"abc","Config":{"Image":"alpine","Path":"sh","Args":["-c","echo 中文"],"Env":["A=B","C=D"],"Hostname":"web"},"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"","HostPort":"8080"}]},"Memory":536870912,"MemorySwap":1073741824,"NetworkMode":"bridge"},"Mounts":[{"Source":"/data","Destination":"/app","RW":true,"Type":"bind"}],"NetworkSettings":{"Networks":{"bridge":{"IPAddress":"172.17.0.2"}}}});

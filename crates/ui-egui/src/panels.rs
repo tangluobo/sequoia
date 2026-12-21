@@ -1,4 +1,5 @@
 mod cloud;
+pub(crate) use cloud::certificate_request_window;
 pub(crate) mod color_transpose;
 mod converters;
 mod copy_ui;
@@ -28,6 +29,8 @@ pub(crate) mod terminal;
 mod tools;
 mod trae;
 mod upload_ui;
+pub(crate) mod usb_writer;
+pub(crate) mod window_sync;
 use crate::tabs::{Panel, Tab, ToolState};
 use egui::{Color32, RichText, ScrollArea, TextEdit, Ui};
 use std::path::PathBuf;
@@ -63,6 +66,11 @@ pub fn image_dialogs(ctx: &egui::Context, workspace: &mut crate::tabs::ssh::Work
 
 pub enum Intent {
     ConfigureMusic,
+    EditWindowSyncConnection(tomato_core::Connection),
+    SaveWindowAutomation(tomato_core::Connection),
+    RememberWindowAutomation,
+    OpenWindowAutomation(String),
+    DeleteWindowAutomation(String),
     ImportData,
     ExportData(Option<usize>),
     Objects(crate::tabs::database_objects::window::Action),

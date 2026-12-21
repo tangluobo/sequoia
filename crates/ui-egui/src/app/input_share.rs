@@ -108,7 +108,7 @@ impl State {
             return;
         }
         let mut open = self.open;
-        egui::Window::new("鼠标和键盘共享").open(&mut open).default_size(egui::vec2(780.0,440.0)).show(ctx,|ui| {
+        crate::native_dialog::Window::new("鼠标和键盘共享").open(&mut open).default_size(egui::vec2(780.0,440.0)).show(ctx,|ui| {
             ui.label("将各主机按实际摆放顺序横向排列，光标移出左右边缘后，键盘随光标切换。");
             ui.label("Windows · 按各主机虚拟桌面尺寸排列 · Ctrl + Alt + F12 紧急返回本机并暂停切换");
             ui.separator();

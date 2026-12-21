@@ -4,6 +4,14 @@ use egui::{Color32, Ui, pos2, vec2};
 use serde_json::Value;
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableStyle {
+    Standard,
+    Domains,
+    Records,
+}
+
 pub fn text(v: &Value, key: &str) -> String {
     if matches!(
         key,
@@ -28,7 +36,72 @@ pub fn table(
     buttons: &[&str],
     menus: &[&str],
 ) -> Option<(usize, String)> {
-    table_inner(ui, rows, selected, columns, height, buttons, menus, None)
+    table_inner(
+        ui,
+        rows,
+        selected,
+        columns,
+        height,
+        buttons,
+        menus,
+        None,
+        TableStyle::Standard,
+    )
+}
+
+pub fn dns_domains(
+    ui: &mut Ui,
+    rows: &[Value],
+    selected: &mut Option<usize>,
+) -> Option<(usize, String)> {
+    table_inner(
+        ui,
+        rows,
+        selected,
+        &[
+            ("域名", "domainName", 300.),
+            ("实例ID", "instanceId", 240.),
+            ("状态", "status", 100.),
+            ("证书状态", "certificateStatus", 145.),
+            ("证书到期时间", "certificateExpiry", 178.),
+            ("操作", "@actions", 90.),
+        ],
+        30.,
+        &["申请证书"],
+        &["打开", "申请证书", "刷新"],
+        None,
+        TableStyle::Domains,
+    )
+}
+
+pub fn dns_records(
+    ui: &mut Ui,
+    rows: &[Value],
+    selected: &mut Option<usize>,
+) -> Option<(usize, String)> {
+    let actions = ["申请证书", "修改", "删除"];
+    table_inner(
+        ui,
+        rows,
+        selected,
+        &[
+            ("主机记录", "rr", 70.),
+            ("类型", "type", 61.),
+            ("记录值", "value", 112.),
+            ("TTL", "ttl", 50.),
+            ("解析线路", "line", 64.),
+            ("状态", "status", 42.),
+            ("DDNS", "ddns", 52.),
+            ("证书状态", "certificateStatus", 106.),
+            ("证书到期时间", "certificateExpiry", 150.),
+            ("操作", "@actions", 178.),
+        ],
+        36.,
+        &actions,
+        &actions,
+        None,
+        TableStyle::Records,
+    )
 }
 #[allow(clippy::too_many_arguments)]
 pub fn multi_table(
@@ -65,6 +138,7 @@ pub fn multi_table(
         &[],
         menus,
         Some((selection, focus)),
+        TableStyle::Standard,
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -77,7 +151,10 @@ fn table_inner(
     buttons: &[&str],
     menus: &[&str],
     mut selection: Option<(&mut Selection, egui::Id)>,
+    style: TableStyle,
 ) -> Option<(usize, String)> {
+    let dns_records = style == TableStyle::Records;
+    let dns_rows = style != TableStyle::Standard;
     let mut event = None;
     #[cfg(test)]
     ui.ctx().data_mut(|data| {
@@ -90,13 +167,17 @@ fn table_inner(
         .sum::<f32>()
         + 4.;
     let preferred_width = columns.iter().map(|(_, _, w)| *w).sum::<f32>();
-    let width = ui.available_width().max(if action_column.is_some() {
+    let width = ui.available_width().max(if dns_records {
+        preferred_width
+    } else if action_column.is_some() {
         min_action_width + 28. * (columns.len() - 1) as f32
     } else {
         1.
     });
     let preferred_action_width = action_column.map_or(0., |(_, _, w)| *w);
-    let action_width = if action_column.is_some() {
+    let action_width = if dns_records {
+        preferred_action_width
+    } else if action_column.is_some() {
         (width * preferred_action_width / preferred_width).max(min_action_width)
     } else {
         0.
@@ -105,23 +186,37 @@ fn table_inner(
     let column_width = |key, w| {
         if key == "@actions" {
             action_width
+        } else if dns_records {
+            let extra = width - preferred_width;
+            w + match key {
+                "value" => extra * 0.72,
+                "rr" => extra * 0.28,
+                _ => 0.,
+            }
         } else {
             w * scale
         }
     };
     let max_height = ui.available_height().max(60.);
+    let header_height = if dns_records { 30. } else { 26. };
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .max_height(max_height)
         .show(ui, |ui| {
             ui.set_min_width(width);
-            let (head, _) = ui.allocate_exact_size(vec2(width, 26.), egui::Sense::hover());
-            ui.painter().rect_filled(head, 0., Color32::from_gray(246));
+            let (head, _) =
+                ui.allocate_exact_size(vec2(width, header_height), egui::Sense::hover());
+            let header_fill = if dns_records {
+                Color32::from_rgb(240, 243, 247)
+            } else {
+                Color32::from_gray(246)
+            };
+            ui.painter().rect_filled(head, 0., header_fill);
             let mut x = head.left();
             for (label, key, w) in columns {
                 let r = egui::Rect::from_min_size(
                     pos2(x, head.top()),
-                    vec2(column_width(*key, *w), 26.),
+                    vec2(column_width(*key, *w), header_height),
                 );
                 let mut job = egui::text::LayoutJob::simple_singleline(
                     (*label).to_owned(),
@@ -139,17 +234,19 @@ fn table_inner(
                         galley,
                         Color32::from_gray(51),
                     );
-                ui.painter().vline(
-                    r.right(),
-                    r.y_range(),
-                    egui::Stroke::new(1., Color32::from_gray(225)),
-                );
+                if !dns_records {
+                    ui.painter().vline(
+                        r.right(),
+                        r.y_range(),
+                        egui::Stroke::new(1., Color32::from_gray(225)),
+                    );
+                }
                 x = r.right();
             }
             if rows.is_empty() {
                 let empty = egui::Rect::from_min_size(
                     head.left_bottom(),
-                    vec2(width, (max_height - 26.).max(0.)),
+                    vec2(width, (max_height - header_height).max(0.)),
                 );
                 ui.painter().text(
                     empty.center(),
@@ -183,7 +280,13 @@ fn table_inner(
                                 .as_ref()
                                 .map_or(*selected == Some(i), |(s, _)| s.rows.contains(&i))
                             {
-                                Color32::from_rgb(232, 244, 255)
+                                if dns_rows {
+                                    crate::theme::TREE_SELECTED
+                                } else {
+                                    Color32::from_rgb(232, 244, 255)
+                                }
+                            } else if dns_rows && ui.rect_contains_pointer(r) && ui.is_enabled() {
+                                crate::theme::TREE_HOVER
                             } else if i % 2 == 1 {
                                 Color32::from_gray(250)
                             } else {
@@ -200,12 +303,26 @@ fn table_inner(
                             if *key == "@actions" {
                                 let mut left = cell.left() + 4.;
                                 for label in buttons {
+                                    let label = certificate_action(row, label);
                                     let button = egui::Rect::from_min_size(
                                         pos2(left, cell.center().y - 12.),
                                         vec2(action_button_width(label), 24.),
                                     );
-                                    if ui.put(button, egui::Button::new(*label)).clicked() {
-                                        event = Some((i, (*label).into()));
+                                    let mut button_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .id_salt(("remote-action", i, label))
+                                            .max_rect(button)
+                                            .layout(egui::Layout::centered_and_justified(
+                                                egui::Direction::LeftToRight,
+                                            )),
+                                    );
+                                    button_ui.spacing_mut().button_padding = vec2(6., 2.);
+                                    let response = button_ui.add(
+                                        egui::Button::new(egui::RichText::new(label).size(12.))
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                    );
+                                    if response.clicked() {
+                                        event = Some((i, label.into()));
                                     }
                                     left = button.right() + 4.;
                                 }
@@ -245,6 +362,8 @@ fn table_inner(
                                 {
                                     event = Some((i, "DDNS".into()));
                                 }
+                            } else if dns_records {
+                                record_cell(ui, row, key, i, cell, clip);
                             } else {
                                 ui.painter().with_clip_rect(clip).text(
                                     cell.left_center() + vec2(7., 0.),
@@ -289,8 +408,17 @@ fn table_inner(
                         if !menus.is_empty() {
                             response.context_menu(|ui| {
                                 for label in menus {
+                                    let label = certificate_action(row, label);
                                     if ui.add(crate::compact_menu::Item::new(label)).clicked() {
-                                        event = Some((i, (*label).into()));
+                                        event = Some((i, label.into()));
+                                        ui.close();
+                                    }
+                                    if label == "证书管理"
+                                        && ui
+                                            .add(crate::compact_menu::Item::new("重新申请证书"))
+                                            .clicked()
+                                    {
+                                        event = Some((i, "申请证书".into()));
                                         ui.close();
                                     }
                                 }
@@ -305,8 +433,66 @@ fn table_inner(
         });
     event
 }
+
+fn certificate_action<'a>(row: &Value, label: &'a str) -> &'a str {
+    if label == "申请证书" && row["certificateManaged"].as_bool() == Some(true) {
+        "证书管理"
+    } else {
+        label
+    }
+}
+
+fn record_cell(ui: &Ui, row: &Value, key: &str, index: usize, cell: egui::Rect, clip: egui::Rect) {
+    let value = text(row, key);
+    let color = match (key, value.as_str()) {
+        ("status", value) if value.eq_ignore_ascii_case("enable") => Color32::from_rgb(27, 112, 75),
+        ("certificateStatus", value) if value.contains('败') || value.starts_with("已过期") => {
+            Color32::from_rgb(161, 53, 44)
+        }
+        ("certificateStatus", value)
+            if value.starts_with("即将到期") || value.contains("待部署") =>
+        {
+            Color32::from_rgb(144, 91, 22)
+        }
+        ("certificateStatus", value) if value.starts_with("已签发") => {
+            Color32::from_rgb(27, 112, 75)
+        }
+        ("certificateStatus", "未申请") | ("certificateExpiry", "") => Color32::from_gray(105),
+        _ => Color32::from_gray(51),
+    };
+    let display = match (key, value.as_str()) {
+        ("status", value) if value.eq_ignore_ascii_case("enable") => "启用".into(),
+        ("status", value) if value.eq_ignore_ascii_case("disable") => "停用".into(),
+        ("certificateExpiry", "") => "—".into(),
+        _ => value.clone(),
+    };
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(display, egui::FontId::proportional(12.), color);
+    job.wrap.max_width = (cell.width() - 14.).max(0.);
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    if galley.elided {
+        ui.interact(
+            clip,
+            ui.id().with(("remote-cell", index, key)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(value);
+    }
+    ui.painter().with_clip_rect(clip).galley(
+        pos2(cell.left() + 7., cell.center().y - galley.size().y / 2.),
+        galley,
+        color,
+    );
+}
+
 fn action_button_width(label: &str) -> f32 {
-    if label == "申请证书" { 66. } else { 44. }
+    if matches!(label, "申请证书" | "证书管理") {
+        72.
+    } else {
+        44.
+    }
 }
 pub fn button(ui: &mut Ui, label: &str, green: bool) -> egui::Response {
     let mut b = egui::Button::new(egui::RichText::new(label).size(12.).color(if green {
@@ -317,5 +503,8 @@ pub fn button(ui: &mut Ui, label: &str, green: bool) -> egui::Response {
     if green {
         b = b.fill(Color32::from_rgb(7, 193, 96));
     }
-    ui.add_sized([label.chars().count() as f32 * 12. + 12., 24.], b)
+    ui.add_sized(
+        [label.chars().count() as f32 * 12. + 12., 24.],
+        b.wrap_mode(egui::TextWrapMode::Extend),
+    )
 }

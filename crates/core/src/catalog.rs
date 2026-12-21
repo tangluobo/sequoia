@@ -101,6 +101,11 @@ const fn profile(
     }
 }
 
+pub const USB_WRITER: (&str, &str) = ("usb_writer", "U 盘启动盘制作");
+pub const KEYBOARD_SYNC: (&str, &str) = ("keyboard_sync", "键盘同步");
+pub const MOUSE_SYNC: (&str, &str) = ("mouse_sync", "鼠标同步");
+pub const AUTO_KEYS: (&str, &str) = ("auto_keys", "自动按键");
+
 pub const TOOLS: &[(&str, &str)] = &[
     ("json_tool", "JSON 处理"),
     ("image_format_converter", "图片格式转换"),
@@ -113,6 +118,10 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("port_mapping", "TCP 端口映射"),
     ("downloader", "下载器"),
     ("screen_recording", "屏幕录制"),
+    USB_WRITER,
+    KEYBOARD_SYNC,
+    MOUSE_SYNC,
+    AUTO_KEYS,
     ("color_transpose_game", "颜色转置"),
     ("music_downloader", "无损音乐下载"),
     ("game_dungeons", "游戏副本管理"),

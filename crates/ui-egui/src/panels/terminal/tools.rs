@@ -188,11 +188,22 @@ pub(super) fn render(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if section == Section::Monitor {
-                                                ui.label(
+                                                let update = ui.label(
                                                     RichText::new("每1秒更新")
                                                         .size(10.)
                                                         .color(Color32::from_gray(136)),
                                                 );
+                                                let status = section_status(workspace, section);
+                                                if !matches!(
+                                                    status,
+                                                    "就绪"
+                                                        | "正在执行…"
+                                                        | "正在读取…"
+                                                        | "正在重连…"
+                                                ) && !status.starts_with("共 ")
+                                                {
+                                                    update.on_hover_text(status);
+                                                }
                                             } else {
                                                 let (rect, response) = ui.allocate_exact_size(
                                                     egui::vec2(24., 20.),
@@ -282,7 +293,7 @@ fn section_status(workspace: &Workspace, section: Section) -> &str {
 pub(super) fn sidebar_status(workspace: &Workspace) -> String {
     TOOLBAR_SECTIONS
         .into_iter()
-        .filter(|section| workspace.visible.contains(section))
+        .filter(|section| *section != Section::Monitor && workspace.visible.contains(section))
         .filter_map(|section| {
             let status = section_status(workspace, section);
             (!status.starts_with("共 ") && status != "就绪")
@@ -290,6 +301,20 @@ pub(super) fn sidebar_status(workspace: &Workspace) -> String {
         })
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+#[cfg(test)]
+#[test]
+fn monitor_polling_does_not_replace_terminal_connection_details() {
+    let mut workspace = Workspace::default();
+    workspace.open(Section::Monitor);
+    for status in ["正在执行…", "共 0 项", "监控采样失败"] {
+        workspace.panes.get_mut(&Section::Monitor).unwrap().status = status.into();
+        assert!(sidebar_status(&workspace).is_empty());
+    }
+    workspace.open(Section::Files);
+    workspace.panes.get_mut(&Section::Files).unwrap().status = "文件已上传".into();
+    assert!(sidebar_status(&workspace).ends_with("文件已上传"));
 }
 pub(crate) fn file_header(
     ui: &mut Ui,

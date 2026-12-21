@@ -16,6 +16,7 @@ impl TomatoApp {
         if self.shutdown.is_some() {
             return;
         }
+        self.remember_auto_keys(None);
         let rdp_diagnostics = self.authorized_rdp_diagnostics();
         self._ddns = None;
         self.certificate_renewals = None;

@@ -180,6 +180,121 @@ fn mq_mut(app: &mut TomatoApp) -> &mut crate::tabs::mq::State {
     };
     view
 }
+
+#[test]
+fn certificate_request_stays_open_across_tabs_and_allows_dns_actions() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = new_app(directory.path())?;
+    for title in ["解析记录测试", "另一个测试标签"] {
+        let mut tab = tabs::create_tab(Connection::new("TENCENT_CLOUD"), None)?;
+        tab.title = title.into();
+        let Panel::Cloud { view, .. } = &mut tab.panel else {
+            unreachable!();
+        };
+        view.page = crate::tabs::cloud::Page::Records("owned.test".into());
+        view.loaded = true;
+        app.tabs.push(tab);
+    }
+    let source = app.tabs[0].id.clone();
+    let other = app.tabs[1].id.clone();
+    app.active = Some(source.clone());
+    click(&mut app, "申请证书")?;
+    assert!(cloud(&app).certificate.is_some());
+    assert!(!app.root_modal_open());
+    click(&mut app, "另一个测试标签")?;
+    assert_eq!(app.active, Some(other));
+    position(&mut app, "申请 TLS 证书", false)?;
+    click(&mut app, "解析记录测试")?;
+    assert_eq!(app.active.as_deref(), Some(source.as_str()));
+
+    cloud_mut(&mut app).control = Some(tomato_services::backup::Control::default());
+    click(&mut app, "添加")?;
+    assert!(cloud(&app).record.is_some());
+    assert!(cloud(&app).certificate.is_some());
+    click(&mut app, "取消")?;
+    assert!(cloud(&app).record.is_none());
+
+    app.tabs[0].busy = true;
+    app.pending.insert(
+        71,
+        Pending {
+            tab_id: source.clone(),
+            purpose: Purpose::Certificate,
+        },
+    );
+    app.pending.insert(
+        72,
+        Pending {
+            tab_id: source,
+            purpose: Purpose::Normal,
+        },
+    );
+    app.queue
+        .deliver_for_test(71, Ok(Output::Certificate("证书已保存".into())));
+    frame(&mut app, vec![]);
+    assert!(cloud(&app).certificate.is_none());
+    assert!(cloud(&app).control.is_none());
+    assert!(app.tabs[0].busy && app.pending.contains_key(&72));
+    Ok(())
+}
+
+#[test]
+fn certificate_request_ends_with_optional_deployment_and_notification() -> anyhow::Result<()> {
+    use tomato_services::cloud::certificate::renewal::{DEFAULT_MESSAGE_TEMPLATE, WebhookProvider};
+
+    let directory = tempfile::tempdir()?;
+    let mut app = new_app(directory.path())?;
+    let mut tab = tabs::create_tab(Connection::new("TENCENT_CLOUD"), None)?;
+    let Panel::Cloud { view, .. } = &mut tab.panel else {
+        unreachable!()
+    };
+    view.page = crate::tabs::cloud::Page::Records("owned.test".into());
+    view.loaded = true;
+    app.active = Some(tab.id.clone());
+    app.tabs.push(tab);
+    click(&mut app, "申请证书")?;
+    let terms = position(&mut app, "我同意所选证书颁发机构的服务条款", false)?;
+    let deployment = position(&mut app, "启用 SSH 部署", false)?;
+    let notification = position(&mut app, "启用通知", false)?;
+    assert!(terms.y < deployment.y && deployment.y < notification.y);
+    assert!(position(&mut app, "SSH 主机", false).is_err());
+    assert!(position(&mut app, "请选择通知类型", false).is_err());
+    click(&mut app, "启用 SSH 部署")?;
+    position(&mut app, "SSH 主机", false)?;
+    assert!(cloud(&app).certificate.as_ref().unwrap().storage_copy);
+    click(&mut app, "启用 SSH 部署")?;
+    assert!(position(&mut app, "SSH 主机", false).is_err());
+    click(&mut app, "启用通知")?;
+    assert!(position(&mut app, "Webhook 地址", false).is_err());
+    click(&mut app, "请选择通知类型")?;
+    click(&mut app, "钉钉")?;
+    let draft = cloud(&app).certificate.as_ref().unwrap();
+    assert!(!draft.auto_deploy);
+    assert!(draft.notification.address.is_empty());
+    assert_eq!(draft.notification.provider, Some(WebhookProvider::DingTalk));
+    let address = position(&mut app, "Webhook 地址", false)?;
+    let content = position(&mut app, "消息内容", false)?;
+    assert!(address.y < content.y);
+    let editor = position(&mut app, DEFAULT_MESSAGE_TEMPLATE, false)?;
+    pointer(&mut app, editor, 1);
+    frame(&mut app, vec![egui::Event::Text("证书测试".into())]);
+    assert!(
+        cloud(&app)
+            .certificate
+            .as_ref()
+            .unwrap()
+            .notification
+            .message_template
+            .contains("证书测试")
+    );
+    position(&mut app, "请填写 Webhook 地址", false)?;
+    click(&mut app, "启用通知")?;
+    assert!(position(&mut app, "Webhook 地址", false).is_err());
+    assert!(position(&mut app, "消息内容", false).is_err());
+    assert!(position(&mut app, "请填写 Webhook 地址", false).is_err());
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires owned cloud/ACME/DNS/S3 loopback fixture"]
 fn actual_cloud_tree_dns_dialog_ddns_certificate_and_delete() -> anyhow::Result<()> {
@@ -382,7 +497,8 @@ fn actual_cloud_tree_dns_dialog_ddns_certificate_and_delete() -> anyhow::Result<
                 "list request must not lock the form"
             );
             click(&mut app, "申请")?;
-            assert!(app.tabs.last().unwrap().busy);
+            assert!(!app.tabs.last().unwrap().busy);
+            assert!(cloud(&app).control.is_some());
         } else {
             click(&mut app, "申请")?;
         }
@@ -391,6 +507,48 @@ fn actual_cloud_tree_dns_dialog_ddns_certificate_and_delete() -> anyhow::Result<
             cloud(app).certificate.is_none() && cloud(app).status.contains("证书已保存")
         })?;
         if kind == "TENCENT_CLOUD" {
+            wait(&mut app, |app| {
+                !app.tabs.last().unwrap().busy
+                    && cloud(app)
+                        .rows
+                        .iter()
+                        .any(|row| row["certificateManaged"] == true)
+            })?;
+            click(&mut app, "证书管理")?;
+            wait(&mut app, |app| {
+                cloud(app)
+                    .settings
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.status.is_some() && dialog.auto_renew)
+            })?;
+            let renewal = position(&mut app, "自动续期", false)?;
+            let deployment = position(&mut app, "启用 SSH 部署", false)?;
+            let notification = position(&mut app, "启用通知", false)?;
+            assert!(renewal.y < deployment.y && deployment.y < notification.y);
+            assert!(position(&mut app, "重新签发并部署", false).is_err());
+            click(&mut app, "启用 SSH 部署")?;
+            position(&mut app, "SSH 主机", false)?;
+            position(&mut app, "重新签发并部署", false)?;
+            click(&mut app, "启用 SSH 部署")?;
+            assert!(position(&mut app, "SSH 主机", false).is_err());
+            click(&mut app, "启用通知")?;
+            position(&mut app, "通知类型", false)?;
+            click(&mut app, "启用通知")?;
+            assert!(position(&mut app, "通知类型", false).is_err());
+            click(&mut app, "自动续期")?;
+            click(&mut app, "保存设置")?;
+            wait(&mut app, |app| {
+                cloud(app).settings.is_none() && cloud(app).status.contains("已保存证书设置")
+            })?;
+            wait(&mut app, |app| !app.tabs.last().unwrap().busy)?;
+            click(&mut app, "证书管理")?;
+            wait(&mut app, |app| {
+                cloud(app)
+                    .settings
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.status.is_some() && !dialog.auto_renew)
+            })?;
+            click(&mut app, "关闭")?;
             double(&mut app, "owned.test")?;
         }
         click(&mut app, "删除")?;

@@ -9,6 +9,59 @@ fn frame(ctx: &Context, input: RawInput, render: impl FnMut(&mut egui::Ui)) -> e
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
 }
+
+#[test]
+fn inline_confirmation_centers_on_the_visible_part_of_the_owning_window() {
+    let ctx = Context::default();
+    for (index, (inner, work, scale, expected)) in [
+        (
+            rect(-900., 100., 1400., 800.),
+            rect(-1920., 0., 1920., 1080.),
+            1.5,
+            egui::pos2(450., 310.),
+        ),
+        (
+            rect(100., 100., 1000., 500.),
+            rect(0., 0., 2560., 1440.),
+            2.,
+            egui::pos2(500., 250.),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, inner.size())),
+            ..Default::default()
+        };
+        let root = input.viewports.get_mut(&ViewportId::ROOT).unwrap();
+        root.inner_rect = Some(inner);
+        root.monitor_work_area_px = Some(work);
+        root.native_pixels_per_point = Some(scale);
+        let mut window = None;
+        let mut modal = None;
+        for tick in 0..3 {
+            input.time = Some((index * 3 + tick) as f64);
+            frame(&ctx, input.clone(), |ui| {
+                window = center_window(ui.ctx(), crate::native_dialog::Window::new("删除确认"))
+                    .show(ui.ctx(), |ui| ui.label("确定删除？"))
+                    .map(|response| response.response.rect.center());
+                center_modal(ui.ctx(), Id::new("test-center-modal"), "删除确认").show(
+                    ui.ctx(),
+                    |ui| {
+                        modal = Some(ui.label("确定删除？").rect.center());
+                    },
+                );
+            });
+        }
+        for actual in [window.unwrap(), modal.unwrap()] {
+            assert!(
+                (actual - expected).abs().max_elem() <= 1.,
+                "{actual:?} vs {expected:?}"
+            );
+        }
+    }
+}
 #[test]
 fn native_dialog_chooses_owner_display_work_area_instead_of_window_center() {
     let ctx = Context::default();

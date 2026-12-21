@@ -84,6 +84,7 @@ impl Connection {
 fn redact(key: &str, value: &mut Value) {
     let name = key.to_ascii_lowercase();
     if key == crate::ssh_terminal::logon::KEY
+        || key == crate::ssh_terminal::environment::KEY
         || ["password", "secret", "token", "accesskey"]
             .iter()
             .any(|word| name.contains(word))

@@ -241,7 +241,8 @@ fn click(
 ) {
     frame(ctx, bridge, state, hosts, vec![], vec![]);
     let output = frame(ctx, bridge, state, hosts, vec![], vec![]);
-    let child = state.editor.is_some();
+    let child = state.editor.is_some()
+        || cfg!(windows) && (state.delete.is_some() || !state.reverse.is_empty());
     let pos = if child {
         bridge.text(label).unwrap()
     } else {

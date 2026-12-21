@@ -287,7 +287,9 @@ pub(super) fn rows_and_tree<'a>(
             .visit(&host.root, depth + 1, matches, 0);
         }
         if connection.kind() == "SSH"
-            && let Some(host) = ssh_hosts.get(&connection.id)
+            && let Some(host) = ssh_hosts
+                .get(&connection.id)
+                .filter(|host| host.has_children())
         {
             use tomato_services::terminal::ssh::tools::Section;
             for section in Section::TREE {

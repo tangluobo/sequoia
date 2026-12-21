@@ -62,6 +62,45 @@ impl Fixture {
 }
 
 #[test]
+fn ssh_session_footer_stays_at_the_bottom_when_switching_to_a_long_page() -> anyhow::Result<()> {
+    let mut f = Fixture::for_kind("SSH")?;
+    f.app.open_session_config(&f.id());
+    let bridge = Bridge::new(&f.ctx);
+    bridge.frame(&f.ctx, vec![], |ctx| f.app.session_config_dialog(ctx));
+    let confirm = bridge.text("确定")?;
+    let cancel = bridge.text("取消")?;
+    let height = layout::window_size(f.app.session_config.as_ref().unwrap())[1];
+    assert!(confirm.y > height - 42. && confirm.y < height - 15.);
+    assert!(confirm.x > cancel.x);
+
+    let env = &mut f
+        .app
+        .session_config
+        .as_mut()
+        .unwrap()
+        .ssh
+        .as_mut()
+        .unwrap()
+        .environment;
+    env.enabled = true;
+    env.variables = (0..12)
+        .map(|index| environment::Variable {
+            name: format!("FIXTURE_{index}"),
+            value: "owned value".into(),
+        })
+        .collect();
+    bridge.click(&f.ctx, bridge.text("环境变量")?, |ctx| {
+        f.app.session_config_dialog(ctx)
+    });
+    assert!(bridge.text("SSH 环境变量").is_ok());
+    assert_eq!(bridge.text("确定")?, confirm);
+    assert_eq!(bridge.text("取消")?, cancel);
+    bridge.click(&f.ctx, cancel, |ctx| f.app.session_config_dialog(ctx));
+    assert!(f.app.session_config.is_none());
+    Ok(())
+}
+
+#[test]
 fn ssh_session_settings_save_a_custom_palette_and_live_paste_setting() -> anyhow::Result<()> {
     let mut f = Fixture::for_kind("SSH")?;
     f.app.open_session_config(&f.id());

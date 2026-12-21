@@ -16,7 +16,7 @@ pub(in super::super) fn render(
     busy: bool,
     bounded: bool,
     local_stop: Option<&dyn Fn(usize) -> bool>,
-) -> (Option<Vec<String>>, Option<&'static str>) {
+) -> (Option<Vec<String>>, Option<(usize, &'static str)>) {
     let State {
         selected,
         anchor,
@@ -25,6 +25,14 @@ pub(in super::super) fn render(
     let section = data.section;
     let columns = &data.columns;
     let rows = &data.rows;
+    let docker_columns = if section == Section::Docker {
+        columns
+            .iter()
+            .position(|column| column == "名称")
+            .zip(columns.iter().position(|column| column == "状态"))
+    } else {
+        None
+    };
     let mut widths: Vec<f32> = columns
         .iter()
         .map(|c| match c.as_str() {
@@ -92,6 +100,7 @@ pub(in super::super) fn render(
                 columns,
                 &widths,
                 true,
+                None,
             );
             let mut x = header.left() + 15.;
             for value in std::iter::once(&0.).chain(&widths) {
@@ -143,8 +152,14 @@ pub(in super::super) fn render(
                         egui::pos2(bounds.left(), bounds.top() + (display + 1) as f32 * row_h),
                         egui::vec2(bounds.width(), row_h),
                     );
-                    let response =
-                        ui.interact(rect, ui.make_persistent_id(index), egui::Sense::click());
+                    let row_id = if section == Section::Docker
+                        && let Some(container_id) = row.first()
+                    {
+                        ui.make_persistent_id(("container-row", container_id))
+                    } else {
+                        ui.make_persistent_id(index)
+                    };
+                    let response = ui.interact(rect, row_id, egui::Sense::click());
                     if selected.contains(&index) || response.hovered() {
                         ui.painter().rect_filled(
                             rect,
@@ -173,7 +188,19 @@ pub(in super::super) fn render(
                         rect.bottom() - 0.5,
                         egui::Stroke::new(1., Color32::from_gray(224)),
                     );
-                    paint_columns(ui, rect.top(), rect.left() + 15., row, &widths, false);
+                    let badge = docker_columns.and_then(|(name, status)| {
+                        row.get(status)
+                            .map(|status| (name, docker_status_color(status)))
+                    });
+                    paint_columns(
+                        ui,
+                        rect.top(),
+                        rect.left() + 15.,
+                        row,
+                        &widths,
+                        false,
+                        badge,
+                    );
                     if section == Section::Ports
                         && local_stop.is_none()
                         && let Some(port) = row.get(2).and_then(|p| p.parse::<u16>().ok())
@@ -192,35 +219,14 @@ pub(in super::super) fn render(
                             },
                         );
                     }
-                    if section == Section::Docker {
-                        let status = row
-                            .get(3)
-                            .map(|s| s.to_ascii_lowercase())
-                            .unwrap_or_default();
-                        ui.painter().circle_filled(
-                            egui::pos2(
-                                rect.left() + 15. + widths[0] + widths[1] + widths[2] + widths[3]
-                                    - 10.,
-                                rect.center().y,
-                            ),
-                            3.,
-                            if status.starts_with("up") {
-                                Color32::from_rgb(76, 175, 80)
-                            } else if status.starts_with("exited") {
-                                Color32::from_gray(153)
-                            } else {
-                                Color32::from_rgb(255, 167, 38)
-                            },
-                        );
-                    }
                     if response.double_clicked() {
                         chosen = Some(row.clone());
                     }
                     response.context_menu(|ui| {
                         if let Some(label) =
-                            menu::show(ui, section, rows, selected, busy, local_stop)
+                            menu::show(ui, section, rows, index, selected, busy, local_stop)
                         {
-                            action = Some(label);
+                            action = Some((index, label));
                         }
                     });
                 }
@@ -248,6 +254,18 @@ pub(in super::super) fn render(
         });
     (chosen, action)
 }
+
+fn docker_status_color(status: &str) -> Color32 {
+    let status = status.to_ascii_lowercase();
+    if status.starts_with("up") {
+        Color32::from_rgb(76, 175, 80)
+    } else if status.starts_with("exited") {
+        Color32::from_gray(153)
+    } else {
+        Color32::from_rgb(255, 167, 38)
+    }
+}
+
 fn resize(
     ui: &mut Ui,
     header: egui::Rect,
@@ -289,6 +307,104 @@ fn resize(
         }
         if response.drag_stopped() {
             ui.data_mut(|d| d.remove::<[f32; 2]>(id));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_status_dots_are_painted_before_the_container_names() {
+        let containers = [
+            (
+                "meeting-container",
+                "Up 22 hours",
+                Color32::from_rgb(76, 175, 80),
+            ),
+            (
+                "restarting-container",
+                "Restarting (1) 16 seconds ago",
+                Color32::from_rgb(255, 167, 38),
+            ),
+            ("stopped-container", "Exited (143)", Color32::from_gray(153)),
+        ];
+        let data = Table {
+            section: Section::Docker,
+            columns: ["容器ID", "镜像", "名称", "状态", "端口", "创建时间"]
+                .map(str::to_owned)
+                .to_vec(),
+            rows: containers
+                .iter()
+                .enumerate()
+                .map(|(index, (name, status, _))| {
+                    [
+                        &format!("fixture-{index}"),
+                        "fixture-image",
+                        name,
+                        status,
+                        "",
+                        "",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec()
+                })
+                .collect(),
+            detail: String::new(),
+        };
+        let ctx = super::super::tests::table_context();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(940., 300.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                render(
+                    ui,
+                    &data,
+                    State {
+                        selected: &mut BTreeSet::new(),
+                        anchor: &mut None,
+                        widths: &mut None,
+                    },
+                    &[0, 1, 2],
+                    false,
+                    false,
+                    None,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let text_x = |value: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == value => Some(text.pos.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for (name, status, color) in containers {
+            let dots: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Circle(circle)
+                        if circle.fill == color && shape.clip_rect.contains(circle.center) =>
+                    {
+                        Some(circle.center.x)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dots.len(), 1, "{name}");
+            assert!((text_x(name) - dots[0] - 8.).abs() <= 1., "{name}");
+            assert!(text_x(status) > text_x(name));
         }
     }
 }

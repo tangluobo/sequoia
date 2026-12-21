@@ -249,7 +249,8 @@ impl TomatoApp {
         }
         if fixture::install(&self.context) {
             self.quit_approved = true;
-            if std::env::var("TOMATO_SSH_TAB_FIXTURE").as_deref() == Ok("monitor") {
+            let fixture_mode = std::env::var("TOMATO_SSH_TAB_FIXTURE");
+            if matches!(fixture_mode.as_deref(), Ok("monitor" | "follow")) {
                 if let Some(Tab {
                     panel: Panel::Terminal { view, .. },
                     ..
@@ -257,7 +258,12 @@ impl TomatoApp {
                     && let Some(w) = &mut view.ssh
                 {
                     w.visible.clear();
-                    w.open(tomato_services::terminal::ssh::tools::Section::Monitor);
+                    use tomato_services::terminal::ssh::tools::Section;
+                    w.open(if fixture_mode.as_deref() == Ok("monitor") {
+                        Section::Monitor
+                    } else {
+                        Section::Files
+                    });
                 }
                 return;
             }

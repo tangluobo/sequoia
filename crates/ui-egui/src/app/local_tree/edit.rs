@@ -213,55 +213,58 @@ impl TomatoApp {
         };
         let mut submit = false;
         let mut cancel = false;
-        egui::Window::new(title)
-            .id(egui::Id::new("local-tree-edit"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(!edit.busy, |ui| {
-                    if edit.kind == Kind::Delete {
-                        ui.label("确定要删除以下项目吗？此操作不可恢复！");
-                        ScrollArea::vertical().max_height(240.).show(ui, |ui| {
-                            for path in if edit.deleting.is_empty() {
-                                std::slice::from_ref(&edit.path)
-                            } else {
-                                edit.deleting.as_slice()
-                            } {
-                                ui.label(path.display().to_string());
-                            }
-                        });
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.label(if edit.kind == Kind::Directory {
-                                "目录名："
-                            } else {
-                                "文件名："
-                            });
-                            let response = ui.text_edit_singleline(&mut edit.name);
-                            if edit.focus {
-                                response.request_focus();
-                                edit.focus = false;
-                            }
-                            submit |= response.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        submit |= ui
-                            .button(if edit.kind == Kind::Delete {
-                                "确认删除"
-                            } else {
-                                "确定"
-                            })
-                            .clicked();
-                        cancel |= ui.button("取消").clicked();
+        let window = crate::native_dialog::Window::new(title);
+        let window = if edit.kind == Kind::Delete {
+            crate::native_dialog::placement::center_window(ctx, window)
+                .id(egui::Id::new("local-tree-delete"))
+        } else {
+            window.id(egui::Id::new("local-tree-edit"))
+        };
+        window.collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.add_enabled_ui(!edit.busy, |ui| {
+                if edit.kind == Kind::Delete {
+                    ui.label("确定要删除以下项目吗？此操作不可恢复！");
+                    ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                        for path in if edit.deleting.is_empty() {
+                            std::slice::from_ref(&edit.path)
+                        } else {
+                            edit.deleting.as_slice()
+                        } {
+                            ui.label(path.display().to_string());
+                        }
                     });
-                    cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
-                });
-                if edit.busy {
-                    ui.spinner();
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(if edit.kind == Kind::Directory {
+                            "目录名："
+                        } else {
+                            "文件名："
+                        });
+                        let response = ui.text_edit_singleline(&mut edit.name);
+                        if edit.focus {
+                            response.request_focus();
+                            edit.focus = false;
+                        }
+                        submit |=
+                            response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    });
                 }
+                ui.horizontal(|ui| {
+                    submit |= ui
+                        .button(if edit.kind == Kind::Delete {
+                            "确认删除"
+                        } else {
+                            "确定"
+                        })
+                        .clicked();
+                    cancel |= ui.button("取消").clicked();
+                });
+                cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
+            if edit.busy {
+                ui.spinner();
+            }
+        });
         if cancel {
             self.local_edit = None;
         } else if submit {

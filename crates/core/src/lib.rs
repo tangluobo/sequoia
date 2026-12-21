@@ -29,6 +29,7 @@ pub mod ssh_terminal;
 pub mod syntax;
 pub mod tools;
 pub mod tree;
+pub mod window_sync;
 pub mod workbench;
 
 pub use config::{Connection, Store};

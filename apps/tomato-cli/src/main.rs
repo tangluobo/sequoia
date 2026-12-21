@@ -73,7 +73,9 @@ enum Action {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    if let Some(code) = tomato_services::data_import::worker_entry() {
+    if let Some(code) = tomato_services::tools::usb_writer::worker_entry()
+        .or_else(tomato_services::data_import::worker_entry)
+    {
         std::process::exit(code);
     }
     tomato_services::init_crypto();

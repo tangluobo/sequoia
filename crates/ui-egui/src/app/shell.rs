@@ -59,6 +59,26 @@ const TOOL_ITEMS: &[(&str, &str, &str)] = &[
     ),
     ("downloader", "下载器", "多线程分段下载与动态任务再分配"),
     ("screen_recording", "屏幕录制", "录制屏幕或窗口为 MP4"),
+    (
+        tomato_core::catalog::USB_WRITER.0,
+        tomato_core::catalog::USB_WRITER.1,
+        "将系统镜像写入 U 盘",
+    ),
+    (
+        tomato_core::catalog::KEYBOARD_SYNC.0,
+        tomato_core::catalog::KEYBOARD_SYNC.1,
+        "向指定窗口发送或同步按键",
+    ),
+    (
+        tomato_core::catalog::MOUSE_SYNC.0,
+        tomato_core::catalog::MOUSE_SYNC.1,
+        "同步主窗口的鼠标点击",
+    ),
+    (
+        tomato_core::catalog::AUTO_KEYS.0,
+        tomato_core::catalog::AUTO_KEYS.1,
+        "按间隔向窗口发送按键，可按角色分配",
+    ),
 ];
 
 pub(super) fn tab_icon(tab: &Tab) -> Option<&'static str> {
@@ -205,6 +225,19 @@ impl TomatoApp {
         self.connection_dialog(&ctx);
         self.import_dialog(&ctx);
         self.connection_export_dialog(&ctx);
+        if !self.root_modal_open() {
+            let commands: Vec<_> = self
+                .tabs
+                .iter_mut()
+                .filter_map(|tab| {
+                    panels::certificate_request_window(&ctx, tab, &self.store.connections)
+                        .map(|command| (tab.id.clone(), command))
+                })
+                .collect();
+            for (id, command) in commands {
+                self.submit(&id, command, Purpose::Normal);
+            }
+        }
         self.credential_dialog(&ctx);
         self.markdown_print_dialog(&ctx);
         self.markdown_html_dialog(&ctx);
@@ -239,11 +272,11 @@ impl TomatoApp {
         self.local_tree_dialog(&ctx);
         self.remote_properties(&ctx);
         if let Some(message) = self.error.clone() {
-            egui::Window::new("操作失败")
+            crate::native_dialog::Window::new("操作失败")
                 .collapsible(false)
                 .resizable(false)
                 .show(&ctx, |ui| {
-                    ui.label(message);
+                    ui.label(&message);
                     if ui.button("确定").clicked() {
                         self.error = None;
                     }

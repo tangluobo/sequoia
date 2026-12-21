@@ -12,6 +12,13 @@ impl TomatoApp {
         let music = music::is_music(&dialog.draft);
         let recording =
             dialog.draft.kind() == "TOOL" && dialog.draft.text("toolType") == "screen_recording";
+        let usb_writer = dialog.draft.kind() == "TOOL"
+            && dialog.draft.text("toolType") == tomato_core::catalog::USB_WRITER.0;
+        let window_sync = if dialog.draft.kind() == "TOOL" {
+            tomato_core::window_sync::Kind::from_tool(dialog.draft.text("toolType"))
+        } else {
+            None
+        };
         let title = if folder {
             "新建目录"
         } else if music {
@@ -30,25 +37,31 @@ impl TomatoApp {
 
         let mut apply = false;
         let mut back = false;
-        egui::Window::new(title)
+        crate::native_dialog::Window::new(title)
             .id(egui::Id::new(if music {
                 "music-config"
             } else if recording {
                 "screen-recording-config"
+            } else if window_sync.is_some() {
+                "window-sync-config"
             } else {
                 "connection-config"
             }))
             .open(&mut open)
             .default_size(if folder {
                 [300.0, 160.0]
-            } else if music || recording {
+            } else if window_sync.is_some() {
+                [510.0, 290.0]
+            } else if music || recording || usb_writer {
                 [490.0, 210.0]
             } else {
                 [780.0, 800.0]
             })
             .min_size(if folder {
                 [300.0, 160.0]
-            } else if music || recording {
+            } else if window_sync.is_some() {
+                [400.0, 250.0]
+            } else if music || recording || usb_writer {
                 [400.0, 170.0]
             } else {
                 [560.0, 520.0]
@@ -194,6 +207,17 @@ impl TomatoApp {
                                         } else if kind == "TOOL" {
                                             if music {
                                                 music::fields(ui, &mut dialog.draft);
+                                            } else if let Some(kind) = window_sync {
+                                                crate::panels::window_sync::connection_fields(
+                                                    ui,
+                                                    &mut dialog.draft,
+                                                    kind,
+                                                );
+                                            } else if usb_writer {
+                                                crate::panels::usb_writer::connection_fields(
+                                                    ui,
+                                                    &mut dialog.draft,
+                                                );
                                             }
                                         } else {
                                             for (key, label, secret) in [
@@ -363,7 +387,7 @@ impl TomatoApp {
             if back {
                 self.picker = Some(if music {
                     5
-                } else if recording {
+                } else if recording || usb_writer || window_sync.is_some() {
                     3
                 } else {
                     0
@@ -376,6 +400,19 @@ impl TomatoApp {
             return;
         };
         let mut draft = dialog.draft.clone();
+        let window_sync = if draft.kind() == "TOOL" {
+            tomato_core::window_sync::Kind::from_tool(draft.text("toolType"))
+        } else {
+            None
+        };
+        if let Some(kind) = window_sync {
+            let profile = tomato_core::window_sync::Profile::from_connection(&draft);
+            if let Err(error) = profile.validate(kind) {
+                self.error = Some(error.to_string());
+                return;
+            }
+            profile.save(&mut draft);
+        }
         let music_update = if music::is_music(&draft) {
             let directory = music::directory(&draft).trim().to_owned();
             if directory.is_empty() {
@@ -395,10 +432,11 @@ impl TomatoApp {
         if draft.options.get("savePassword") == Some(&serde_json::Value::Bool(false)) {
             draft.set("password", serde_json::Value::Null);
         }
-        let new_recording = (!dialog.editing
+        let open_after_save = (!dialog.editing
             && draft.kind() == "TOOL"
-            && draft.text("toolType") == "screen_recording")
-            .then(|| draft.clone());
+            && (draft.text("toolType") == "screen_recording" || window_sync.is_some()))
+        .then(|| draft.clone());
+        let window_sync_update = (dialog.editing && window_sync.is_some()).then(|| draft.clone());
         let mut next = self.store.clone();
         if let Some(index) = next.connections.iter().position(|c| c.id == draft.id) {
             next.connections[index] = draft;
@@ -418,10 +456,24 @@ impl TomatoApp {
                             }
                         }
                     }
+                    if let Some(connection) = window_sync_update {
+                        for tab in self
+                            .tabs
+                            .iter_mut()
+                            .filter(|tab| tab.source_id == connection.id)
+                        {
+                            if let Panel::Tool(tool) = &mut tab.panel
+                                && let Some(view) = &mut tool.window_sync
+                            {
+                                view.load(&connection);
+                                tab.title.clone_from(&connection.name);
+                            }
+                        }
+                    }
                     self.dialog = None;
-                    if let Some(recording) = new_recording {
+                    if let Some(connection) = open_after_save {
                         self.section = 0;
-                        let mut parent = recording.parent_id.as_deref();
+                        let mut parent = connection.parent_id.as_deref();
                         while let Some(id) = parent {
                             self.collapsed.remove(id);
                             parent = self
@@ -431,7 +483,7 @@ impl TomatoApp {
                                 .find(|connection| connection.id == id)
                                 .and_then(|connection| connection.parent_id.as_deref());
                         }
-                        self.open_connection(recording);
+                        self.open_connection(connection);
                     }
                 }
             }
@@ -480,49 +532,51 @@ impl TomatoApp {
             }
             _ => None,
         };
-        egui::Window::new("确认操作")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                if let Some((_, title, _)) = &editor {
-                    ui.label(format!("文件 \"{title}\" 已修改未保存，是否保存？"));
-                } else {
-                    if let Some(Confirmation::Delete(ids)) = &self.confirmation {
-                        if let Some(folder) = folder {
-                            ui.label(format!("确定要删除目录 \"{}\" 吗？", folder.name));
-                            ui.label("该目录下包含子节点，请选择操作：");
-                        } else if ids.len() == 1 {
-                            if let Some(c) = self.store.connections.iter().find(|c| c.id == ids[0])
-                            {
-                                ui.label(format!("确定要删除 \"{}\" 吗？", c.name));
-                            }
-                        } else {
-                            ui.label(format!("确定要删除选中的 {} 个节点吗？", ids.len()));
-                            ui.label("所选目录会连同其子节点一起删除，此操作无法撤销。");
+        crate::native_dialog::placement::center_window(
+            ctx,
+            crate::native_dialog::Window::new("确认操作"),
+        )
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            if let Some((_, title, _)) = &editor {
+                ui.label(format!("文件 \"{title}\" 已修改未保存，是否保存？"));
+            } else {
+                if let Some(Confirmation::Delete(ids)) = &self.confirmation {
+                    if let Some(folder) = folder {
+                        ui.label(format!("确定要删除目录 \"{}\" 吗？", folder.name));
+                        ui.label("该目录下包含子节点，请选择操作：");
+                    } else if ids.len() == 1 {
+                        if let Some(c) = self.store.connections.iter().find(|c| c.id == ids[0]) {
+                            ui.label(format!("确定要删除 \"{}\" 吗？", c.name));
                         }
                     } else {
-                        ui.label("有尚未保存的文件，放弃更改？");
+                        ui.label(format!("确定要删除选中的 {} 个节点吗？", ids.len()));
+                        ui.label("所选目录会连同其子节点一起删除，此操作无法撤销。");
                     }
+                } else {
+                    ui.label("有尚未保存的文件，放弃更改？");
                 }
-                ui.horizontal(|ui| {
-                    if folder.is_some() {
-                        keep_children = ui.button("保留子节点").clicked();
-                    }
-                    if let Some((_, _, busy)) = &editor {
-                        save = ui.add_enabled(!*busy, egui::Button::new("保存")).clicked();
-                    }
-                    accepted = ui
-                        .button(if editor.is_some() {
-                            "不保存"
-                        } else if folder.is_some() {
-                            "连同子节点一起删除"
-                        } else {
-                            "确认"
-                        })
-                        .clicked();
-                    cancel = ui.button("取消").clicked();
-                });
+            }
+            ui.horizontal(|ui| {
+                if folder.is_some() {
+                    keep_children |= ui.button("保留子节点").clicked();
+                }
+                if let Some((_, _, busy)) = &editor {
+                    save |= ui.add_enabled(!*busy, egui::Button::new("保存")).clicked();
+                }
+                accepted |= ui
+                    .button(if editor.is_some() {
+                        "不保存"
+                    } else if folder.is_some() {
+                        "连同子节点一起删除"
+                    } else {
+                        "确认"
+                    })
+                    .clicked();
+                cancel |= ui.button("取消").clicked();
             });
+        });
         if save {
             if let Some((id, _, _)) = &editor
                 && let Some(Tab {

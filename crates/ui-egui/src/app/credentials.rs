@@ -59,89 +59,97 @@ impl TomatoApp {
             "S3" | "ALIYUN_OSS" | "LOCAL_DIRECTORY" | "ALIYUN" | "TENCENT_CLOUD"
         );
         let (mut accept, mut cancel) = (false, false);
-        egui::Modal::new(egui::Id::new("connection-credential-prompt"))
-            .backdrop_color(Color32::TRANSPARENT)
-            .show(ctx, |ui| {
-                ui.set_width(380.);
-                ui.heading(if object {
-                    "输入Secret Key"
+        let dialog = crate::native_dialog::Modal::new(
+            egui::Id::new("connection-credential-prompt"),
+            if object {
+                "输入 Secret Key"
+            } else {
+                "输入密码"
+            },
+        )
+        .width(400.)
+        .backdrop_color(Color32::TRANSPARENT)
+        .show(ctx, |ui| {
+            ui.set_width(380.);
+            ui.heading(if object {
+                "输入Secret Key"
+            } else {
+                "输入密码"
+            });
+            let host = if object {
+                let endpoint = prompt.connection.text("endpoint");
+                if endpoint.is_empty() {
+                    prompt.connection.text("region")
                 } else {
-                    "输入密码"
-                });
-                let host = if object {
-                    let endpoint = prompt.connection.text("endpoint");
-                    if endpoint.is_empty() {
-                        prompt.connection.text("region")
-                    } else {
-                        endpoint
+                    endpoint
+                }
+            } else {
+                prompt.connection.text("host")
+            };
+            ui.label(format!(
+                "{} ({}@{})",
+                prompt.connection.name,
+                prompt.connection.text("username"),
+                host
+            ));
+            ui.add_space(16.);
+            egui::Grid::new("connection-credential-fields")
+                .spacing([10., 10.])
+                .show(ui, |ui| {
+                    ui.label(if object { "Secret Key：" } else { "密码：" });
+                    let id = prompt
+                        .editor
+                        .prepare_id(ctx, ui.id().with("credential-password"));
+                    let field = ui.add_sized(
+                        [250., 28.],
+                        TextEdit::singleline(&mut prompt.password)
+                            .id(id)
+                            .password(true),
+                    );
+                    prompt.editor.trim(ctx);
+                    if prompt.focus {
+                        field.request_focus();
+                        prompt.focus = false;
                     }
-                } else {
-                    prompt.connection.text("host")
-                };
-                ui.label(format!(
-                    "{} ({}@{})",
-                    prompt.connection.name,
-                    prompt.connection.text("username"),
-                    host
-                ));
-                ui.add_space(16.);
-                egui::Grid::new("connection-credential-fields")
-                    .spacing([10., 10.])
-                    .show(ui, |ui| {
-                        ui.label(if object { "Secret Key：" } else { "密码：" });
-                        let id = prompt
-                            .editor
-                            .prepare_id(ctx, ui.id().with("credential-password"));
-                        let field = ui.add_sized(
-                            [250., 28.],
-                            TextEdit::singleline(&mut prompt.password)
-                                .id(id)
-                                .password(true),
-                        );
-                        prompt.editor.trim(ctx);
-                        if prompt.focus {
-                            field.request_focus();
-                            prompt.focus = false;
-                        }
-                        if (field.has_focus() || field.lost_focus())
-                            && !prompt.password.is_empty()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
-                            accept = true;
-                        }
-                        ui.end_row();
-                        ui.label("");
-                        ui.checkbox(
-                            &mut prompt.remember,
-                            if object {
-                                "保存密钥"
-                            } else {
-                                "保存密码"
-                            },
-                        );
-                        ui.end_row();
-                    });
-                ui.add_space(16.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_sized([80., 28.], egui::Button::new("取消"))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                    if ui
-                        .add_enabled(
-                            !prompt.password.is_empty(),
-                            crate::theme::green_button("确定").min_size(egui::vec2(80., 28.)),
-                        )
-                        .clicked()
+                    if (field.has_focus() || field.lost_focus())
+                        && !prompt.password.is_empty()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     {
                         accept = true;
                     }
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(
+                        &mut prompt.remember,
+                        if object {
+                            "保存密钥"
+                        } else {
+                            "保存密码"
+                        },
+                    );
+                    ui.end_row();
                 });
-                cancel |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            ui.add_space(16.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_sized([80., 28.], egui::Button::new("取消"))
+                    .clicked()
+                {
+                    cancel = true;
+                }
+                if ui
+                    .add_enabled(
+                        !prompt.password.is_empty(),
+                        crate::theme::green_button("确定").min_size(egui::vec2(80., 28.)),
+                    )
+                    .clicked()
+                {
+                    accept = true;
+                }
             });
-        if cancel {
+            cancel |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        });
+        if cancel || dialog.cancel_requested() {
             if let Some(prompt) = self.credential.take() {
                 prompt.editor.release(ctx);
                 if let Resume::StorageCommand { tab, command } = prompt.resume

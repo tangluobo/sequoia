@@ -227,7 +227,7 @@ pub(super) fn render(
     if let Some(name) = &mut view.rename {
         let mut confirm = false;
         let mut cancel = false;
-        egui::Window::new("编辑分组名")
+        crate::native_dialog::Window::new("编辑分组名")
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -240,8 +240,8 @@ pub(super) fn render(
                 let response = ui.add(TextEdit::singleline(name).id(id));
                 view.rename_editor.apply_focus(&response);
                 ui.horizontal(|ui| {
-                    confirm = ui.button("确定").clicked();
-                    cancel = ui.button("取消").clicked();
+                    confirm |= ui.button("确定").clicked();
+                    cancel |= ui.button("取消").clicked();
                 });
             });
         if confirm
@@ -263,20 +263,22 @@ pub(super) fn render(
     if view.delete {
         let mut confirm = false;
         let mut cancel = false;
-        egui::Window::new("删除分组")
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
-                if busy || view.failure.is_some() || view.authorization.is_some() {
-                    ui.disable();
-                }
-                ui.label("确定删除此分组？已启用的分组将从系统 Hosts 中移除。");
-                ui.horizontal(|ui| {
-                    confirm = ui.button("删除").clicked();
-                    cancel = ui.button("取消").clicked();
-                });
+        crate::native_dialog::placement::center_window(
+            ui.ctx(),
+            crate::native_dialog::Window::new("删除分组"),
+        )
+        .collapsible(false)
+        .resizable(false)
+        .show(ui.ctx(), |ui| {
+            if busy || view.failure.is_some() || view.authorization.is_some() {
+                ui.disable();
+            }
+            ui.label("确定删除此分组？已启用的分组将从系统 Hosts 中移除。");
+            ui.horizontal(|ui| {
+                confirm |= ui.button("删除").clicked();
+                cancel |= ui.button("取消").clicked();
             });
+        });
         if confirm && let Some(index) = view.selected {
             let mut config = view.candidate();
             let removed = config.groups.remove(index);
@@ -291,7 +293,7 @@ pub(super) fn render(
     if let Some(message) = &view.failure {
         let mut open = true;
         let mut dismiss = false;
-        egui::Window::new("操作失败")
+        crate::native_dialog::Window::new("操作失败")
             .id(ui.id().with("hosts-failure"))
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -337,7 +339,7 @@ fn authorization_dialog(ui: &mut Ui, view: &mut crate::tabs::hosts::State) -> Op
     let mut cancel = false;
     let mut open = true;
     let mut reload = false;
-    egui::Window::new("需要管理员权限")
+    crate::native_dialog::Window::new("需要管理员权限")
         .id(ui.id().with("hosts-sudo"))
         .open(&mut open)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -382,7 +384,7 @@ fn authorization_dialog(ui: &mut Ui, view: &mut crate::tabs::hosts::State) -> Op
                 accept |= ui
                     .add_enabled(!prompt.running, egui::Button::new("确认"))
                     .clicked();
-                cancel = ui.button("取消").clicked();
+                cancel |= ui.button("取消").clicked();
             });
             cancel |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         });

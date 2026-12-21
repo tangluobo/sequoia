@@ -1,6 +1,9 @@
 use super::db_tree::{self, Node};
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 enum TreeAction {
     Root(&'static str),
     Rename,
@@ -165,11 +168,10 @@ impl TomatoApp {
                 .values()
                 .any(|pending| matches!(pending.purpose, Purpose::LocalMutation { .. }));
         let tree_id = ui.make_persistent_id("connection-tree-focus");
-        let background = ui.interact(
-            ui.available_rect_before_wrap(),
-            tree_id,
-            egui::Sense::click(),
-        );
+        let body = ui.available_rect_before_wrap();
+        let footer_height = crate::theme::TREE_ROW_HEIGHT.min((body.height() * 0.5).max(0.));
+        let list_height = (body.height() - footer_height).max(0.);
+        let background = ui.interact(body, tree_id, egui::Sense::click());
         let mut tree_has_focus = background.has_focus()
             || ui.memory(|m| m.focused()).is_some_and(|id| {
                 ui.ctx()
@@ -192,7 +194,7 @@ impl TomatoApp {
                 ui,
                 &rows,
                 self.selected_connection.as_deref(),
-                (ui.available_height() / crate::theme::TREE_ROW_HEIGHT)
+                (list_height / crate::theme::TREE_ROW_HEIGHT)
                     .floor()
                     .max(1.) as usize,
             )
@@ -213,8 +215,15 @@ impl TomatoApp {
             background.request_focus();
         }
         ui.spacing_mut().item_spacing.y = 0.0;
+        let scroll_style = ui.spacing().scroll;
+        // A floating track and thumb would tint the last pixels of every
+        // highlighted row while the pointer is anywhere over the tree.
+        ui.spacing_mut().scroll.active_background_opacity = 0.0;
+        ui.spacing_mut().scroll.active_handle_opacity = 0.0;
         let mut area = ScrollArea::vertical()
             .id_salt("connection-tree")
+            .max_height(list_height)
+            .min_scrolled_height(list_height.min(64.))
             .auto_shrink([false, false]);
         if let Some(index) = reveal {
             area = area.vertical_scroll_offset(index as f32 * crate::theme::TREE_ROW_HEIGHT);
@@ -259,6 +268,10 @@ impl TomatoApp {
                         }
                         if let Some(drop) = super::tree_drag::row(ui, &response, &row.node, &self.store.connections, can_drag) { drop_action = Some(drop); }
                         let x = rect.left() + 2.0 + row.depth as f32 * 18.0;
+                        let ssh_children = match &row.node {
+                            Node::Connection(c) if c.kind()=="SSH" => self.ssh_hosts.get(&c.id).is_some_and(super::ssh_tree::Host::has_children),
+                            _ => false,
+                        };
                         let expandable = match &row.node {
                             Node::Remote(_,e)=>e.folder(),
                             Node::Backup(c,database,path,item,_)=>{
@@ -270,7 +283,7 @@ impl TomatoApp {
                             }
                             Node::Query(c,namespace,path,entry)=>self.queries.has_children(&c.id,namespace,path,*entry),
                             Node::Connection(c) => {
-                                self.local_trees.get(&c.id).is_some_and(|host|host.directories.get(&host.root).is_some_and(|entries|!entries.is_empty())) || self.mongo_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || self.redis_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || self.ssh_hosts.contains_key(&c.id) || self.remote_hosts.get(&c.id).is_some_and(|h|h.ready) || connection_tree.has_children(&c.id)
+                                self.local_trees.get(&c.id).is_some_and(|host|host.directories.get(&host.root).is_some_and(|entries|!entries.is_empty())) || self.mongo_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || self.redis_hosts.get(&c.id).is_some_and(|h|!h.databases.is_empty()) || ssh_children || self.remote_hosts.get(&c.id).is_some_and(|h|h.ready) || connection_tree.has_children(&c.id)
                                     || self.sql_hosts.get(&c.id).is_some_and(|host|!host.schemas.is_empty()||host.pg.as_ref().is_some_and(|pg|!pg.names.is_empty()||pg.loading))
                             }
                             // Java creates closed database/schema nodes without children.
@@ -294,7 +307,7 @@ impl TomatoApp {
                             Node::Connection(c) => {
                                 !self.collapsed.contains(&key)
                                     && (c.kind.is_none()
-                                        || self.ssh_hosts.contains_key(&c.id)
+                                        || ssh_children
                                         || self.local_trees.contains_key(&c.id) || self.mongo_hosts.contains_key(&c.id) || self.redis_hosts.contains_key(&c.id)
                                         || self.sql_hosts.contains_key(&c.id) || self.remote_hosts.contains_key(&c.id))
                             }
@@ -489,7 +502,7 @@ impl TomatoApp {
                                         if expandable&&!self.collapsed.contains(&key){self.collapsed.insert(key.clone());}else{self.collapsed.remove(&key);action=Some(TreeAction::Query(super::query_tree::row_action(c,namespace,path,*entry,"expand")));}
                                     }else{action=Some(TreeAction::Query(super::query_tree::row_action(c,namespace,path,*entry,"open")));}
                                 }
-                                Node::Connection(c) if c.kind.is_some() && !expandable => {
+                                Node::Connection(c) if c.kind.is_some() && (!expandable || c.kind()=="SSH" && !ssh_children) => {
                                     action = Some(TreeAction::Connection("open", c.id.clone()))
                                 }
                                 Node::Connection(_) => {
@@ -607,7 +620,7 @@ impl TomatoApp {
                                     ("copy_connection", "复制连接"),
                                     ("delete", "删除"),
                                 ] {
-                                    if c.kind()=="TOOL" && c.text("toolType") != "music_downloader" && matches!(id,"open"|"edit") {continue;}
+                                    if c.kind()=="TOOL" && c.text("toolType") != "music_downloader" && c.text("toolType") != tomato_core::catalog::USB_WRITER.0 && tomato_core::window_sync::Kind::from_tool(c.text("toolType")).is_none() && matches!(id,"open"|"edit") {continue;}
                                     if matches!(id,"edit"|"delete") {crate::compact_menu::separator(ui);}
                                     if ui.add_enabled(id!="rename"||can_rename_row,crate::compact_menu::Item::new(label)).clicked() {
                                         action = Some(TreeAction::Connection(id, c.id.clone()));
@@ -717,10 +730,10 @@ impl TomatoApp {
 
                             }
                             Node::Container(c,container)=>{
-                                let items=if container.running {vec![("stop","停止"),("restart","重启"),("logs","查看实时日志"),("terminal","进入终端"),("inspect","属性")]}else{vec![("start","启动"),("inspect","属性")]};
+                                let items=if container.running {vec![("stop","停止"),("restart","重启"),("logs","查看实时日志"),("terminal","进入终端"),("inspect","查看属性")]}else{vec![("start","启动"),("inspect","查看属性")]};
                                 let busy=self.ssh_hosts.get(&c.id).is_some_and(|h|h.job.is_some());
                                 for (id,label) in items {if matches!(id,"logs"|"inspect"){crate::compact_menu::separator(ui);}
-                                    if ui.add_enabled(!busy,crate::compact_menu::Item::new(label)).clicked(){action=Some(TreeAction::Container((*c).clone(),container.id.clone(),id));ui.close();}}
+                                    if ui.add_enabled(!busy||id=="inspect",crate::compact_menu::Item::new(label)).clicked(){action=Some(TreeAction::Container((*c).clone(),container.id.clone(),id));ui.close();}}
                             }
                             Node::LocalFile(c, entry)=>{
                                 use super::local_tree::Kind;
@@ -743,6 +756,7 @@ impl TomatoApp {
                     }
                 },
             );
+        ui.spacing_mut().scroll = scroll_style;
         rename_commit =
             rename_commit.or_else(|| super::tree_rename::finish_frame(ui, &mut self.tree_rename));
         tree_has_focus &= !was_editing
@@ -750,10 +764,8 @@ impl TomatoApp {
             && !egui::Popup::is_any_open(ui.ctx());
         let blank_top = (scroll.inner_rect.top() + scroll.content_size.y - scroll.state.offset.y)
             .clamp(scroll.inner_rect.top(), scroll.inner_rect.bottom());
-        let blank = egui::Rect::from_min_max(
-            egui::pos2(scroll.inner_rect.left(), blank_top),
-            scroll.inner_rect.max,
-        );
+        let blank =
+            egui::Rect::from_min_max(egui::pos2(scroll.inner_rect.left(), blank_top), body.max);
         if blank.height() > 0. {
             let root = ui.interact(
                 blank,
@@ -787,13 +799,7 @@ impl TomatoApp {
         {
             action = Some(TreeAction::Rename);
         }
-        if let Some(drop) = super::tree_drag::root(
-            ui,
-            scroll.inner_rect,
-            scroll.content_size.y,
-            scroll.state.offset.y,
-            can_drag,
-        ) {
+        if let Some(drop) = super::tree_drag::root(ui, blank, can_drag) {
             drop_action = Some(drop);
         }
         if action.is_none()
@@ -1048,15 +1054,11 @@ impl TomatoApp {
                     self.store.connections.iter().find(|c| c.id == id).cloned()
                 {
                     match action {
+                        "open" if connection.kind() == "SSH" => self.open_ssh_tree_host(connection),
                         "open" => {
                             if !matches!(connection.kind(), "LOCAL_DIRECTORY" | "MONGODB" | "REDIS")
                             {
                                 self.collapsed.remove(&id);
-                            }
-                            if connection.kind() == "SSH"
-                                && self.settings.ssh_service_management_enabled
-                            {
-                                self.ssh_hosts.entry(id.clone()).or_default();
                             }
                             self.open_connection(connection);
                         }

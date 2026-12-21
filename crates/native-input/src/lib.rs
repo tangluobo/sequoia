@@ -5,3 +5,5 @@ pub use bell::play_system_bell;
 mod platform;
 #[cfg(windows)]
 pub use platform::*;
+#[cfg(windows)]
+pub mod window_sync;

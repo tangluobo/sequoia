@@ -10,7 +10,7 @@ impl TomatoApp {
         let mut cancel = false;
         let mut open_input_share = false;
         let mut picked = None;
-        egui::Window::new("新建连接")
+        crate::native_dialog::Window::new("新建连接")
             .id(egui::Id::new("type-picker"))
             .open(&mut open)
             .default_size([780.0, 800.0])
@@ -168,10 +168,15 @@ impl TomatoApp {
                                             if kind == "TOOL" {
                                                 config.options.remove("host");
                                                 config.options.remove("port");
-                                                if matches!(
-                                                    profile.as_deref(),
-                                                    Some("music_downloader" | "screen_recording")
-                                                ) {
+                                                if profile.as_deref()
+                                                    == Some(tomato_core::catalog::USB_WRITER.0)
+                                                    || matches!(
+                                                        profile.as_deref(),
+                                                        Some(
+                                                            "music_downloader" | "screen_recording"
+                                                        )
+                                                    )
+                                                {
                                                     config.name = label.clone();
                                                 }
                                             } else {
@@ -223,7 +228,11 @@ impl TomatoApp {
                 return;
             }
             config.parent_id = self.picker_parent.clone();
-            self.edit_connection(config);
+            if config.text("toolType") == tomato_core::catalog::USB_WRITER.0 {
+                self.add_tool_connection(config);
+            } else {
+                self.edit_connection(config);
+            }
         }
     }
 }

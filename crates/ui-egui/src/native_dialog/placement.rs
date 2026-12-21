@@ -1,6 +1,36 @@
 //! Java DialogPositionUtil: owner display's work-area center, then native-size correction.
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportBuilder, ViewportId};
 
+fn visible_window_area(ctx: &Context) -> Rect {
+    let content = ctx.content_rect();
+    let scale = ctx.pixels_per_point();
+    let visible = ctx.input(|input| {
+        let viewport = input.viewport();
+        let inner = viewport.inner_rect.filter(|rect| valid(*rect))?;
+        let work_pixels = viewport.monitor_work_area_px.filter(|rect| valid(*rect))?;
+        // Winit reports the client origin in viewport points and the work area in desktop pixels.
+        let work_local = (work_pixels / scale).translate(-inner.min.to_vec2());
+        Some(content.intersect(work_local)).filter(|rect| valid(*rect))
+    });
+    visible.unwrap_or(content)
+}
+
+pub(crate) fn center_window<'open>(
+    ctx: &Context,
+    window: super::Window<'open>,
+) -> super::Window<'open> {
+    window
+        .constrain_to(visible_window_area(ctx))
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+}
+
+pub(crate) fn center_modal(ctx: &Context, id: Id, title: impl Into<String>) -> super::Modal {
+    let offset = visible_window_area(ctx).center() - ctx.content_rect().center();
+    let embedded = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, offset));
+    super::Modal::with_embedded(id, title, embedded)
+}
+
 #[derive(Clone, Copy)]
 struct Pending {
     work_px: Rect,

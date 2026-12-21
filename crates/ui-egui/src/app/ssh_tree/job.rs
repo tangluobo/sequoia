@@ -140,25 +140,28 @@ impl TomatoApp {
         let job = host.job.as_mut().unwrap();
         let auth = job.auth.as_mut().unwrap();
         let (mut accept, mut cancel) = (false, false);
-        egui::Modal::new(egui::Id::new("ssh-tree-auth")).show(ctx, |ui| {
-            ui.set_width(360.);
-            ui.heading(&auth.title);
-            for (index, prompt) in auth.prompts.iter().enumerate() {
-                ui.label(&prompt.label);
-                let r =
-                    ui.add(TextEdit::singleline(&mut auth.answers[index]).password(!prompt.echo));
-                if index == 0 && std::mem::take(&mut auth.focus) {
-                    r.request_focus();
+        let dialog = crate::native_dialog::Modal::new(egui::Id::new("ssh-tree-auth"), &auth.title)
+            .width(380.)
+            .show(ctx, |ui| {
+                ui.set_width(360.);
+                ui.heading(&auth.title);
+                for (index, prompt) in auth.prompts.iter().enumerate() {
+                    ui.label(&prompt.label);
+                    let r = ui
+                        .add(TextEdit::singleline(&mut auth.answers[index]).password(!prompt.echo));
+                    if index == 0 && std::mem::take(&mut auth.focus) {
+                        r.request_focus();
+                    }
+                    accept |= (r.has_focus() || r.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
-                accept |= (r.has_focus() || r.lost_focus())
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            }
-            ui.horizontal(|ui| {
-                accept |= ui.button("确定").clicked();
-                cancel = ui.button("取消").clicked();
+                ui.horizontal(|ui| {
+                    accept |= ui.button("确定").clicked();
+                    cancel |= ui.button("取消").clicked();
+                });
             });
-        });
-        if accept {
+        cancel |= dialog.cancel_requested();
+        if accept && !cancel {
             match job.terminal.answer(std::mem::take(&mut auth.answers)) {
                 Ok(()) => {
                     job.auth = None;

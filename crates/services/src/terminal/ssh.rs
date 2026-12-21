@@ -4,6 +4,7 @@ mod connect;
 pub mod forwarding;
 mod idle;
 mod logon;
+mod prompt;
 pub(crate) mod publish;
 pub mod tools;
 pub mod tunnel;
@@ -21,10 +22,15 @@ use std::{
 };
 use tokio::sync::mpsc;
 use tomato_core::Connection;
+use tomato_core::ssh_terminal::{BashStartup, Options, environment::Environment};
 type Notifier = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
 enum Input {
-    Data(Vec<u8>),
+    Data {
+        bytes: Vec<u8>,
+        terminal_reply: bool,
+    },
+    InitializeBash(BashStartup),
     Answers(Vec<String>),
     Transfer(zmodem::Choice),
     PrepareUpload,
@@ -42,6 +48,7 @@ pub struct RemoteTerminal {
     next_request: u64,
     transfer: zmodem::Shared,
     logon_pending: Arc<AtomicBool>,
+    environment_failed: Arc<AtomicBool>,
 }
 impl RemoteTerminal {
     pub(super) async fn stop(&mut self) {
@@ -98,6 +105,8 @@ impl RemoteTerminal {
         let transfer_task = transfer.clone();
         let logon_pending = Arc::new(AtomicBool::new(false));
         let logon_task = logon_pending.clone();
+        let environment_failed = Arc::new(AtomicBool::new(false));
+        let environment_task = environment_failed.clone();
         let state = Arc::new(Mutex::new(Status::Connecting));
         let notifier: Notifier = Arc::new(Mutex::new(None));
         let events = Events {
@@ -118,6 +127,7 @@ impl RemoteTerminal {
                     transfer: transfer_task.clone(),
                     shell,
                     logon_pending: logon_task.clone(),
+                    environment_failed: environment_task,
                 },
             )
             .await;
@@ -149,10 +159,14 @@ impl RemoteTerminal {
             next_request: 0,
             transfer,
             logon_pending,
+            environment_failed,
         })
     }
     pub fn logon_pending(&self) -> bool {
         self.logon_pending.load(Ordering::Acquire)
+    }
+    pub fn environment_failed(&self) -> bool {
+        self.environment_failed.load(Ordering::Acquire)
     }
     pub(super) fn cancel_logon(&self) -> Result<()> {
         self.input
@@ -217,15 +231,29 @@ impl RemoteTerminal {
         self.write_bytes(text.as_bytes())
     }
     pub(super) fn write_bytes(&self, data: &[u8]) -> Result<()> {
+        self.queue_data(data, false)
+    }
+    pub(super) fn reply_to_terminal(&self, data: &[u8]) -> Result<()> {
+        self.queue_data(data, true)
+    }
+    fn queue_data(&self, data: &[u8], terminal_reply: bool) -> Result<()> {
         ensure!(self.status() == Status::Ready, "SSH 尚未连接");
         ensure!(
             data.len() <= 1024 * 1024,
             "单次终端输入最多 1 MiB，请分批粘贴"
         );
         self.input
-            .try_send(Input::Data(data.to_vec()))
+            .try_send(Input::Data {
+                bytes: data.to_vec(),
+                terminal_reply,
+            })
             .map_err(|_| anyhow::anyhow!("SSH 输入队列已满或会话已关闭"))?;
         Ok(())
+    }
+    pub fn initialize_bash(&self, startup: BashStartup) -> Result<()> {
+        self.input
+            .try_send(Input::InitializeBash(startup))
+            .map_err(|_| anyhow::anyhow!("SSH 初始化队列已满或会话已关闭"))
     }
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
         self.size.send((rows, cols)).context("SSH 会话已关闭")
@@ -351,7 +379,8 @@ async fn run(
     events: &Events,
     mut tools: ToolIo,
 ) -> Result<()> {
-    let options = tomato_core::ssh_terminal::Options::from_connection(&connection);
+    let options = Options::from_connection(&connection);
+    let environment = Environment::from_connection(&connection);
     let fixed_size = options.terminal_type.fixed_size();
     let connect::Connected {
         session,
@@ -362,6 +391,7 @@ async fn run(
         tomato_core::ssh_terminal::logon::Logon::from_connection(&connection),
         tools.shell && connection.kind() == "SSH",
     )?;
+    let ordinary_shell = tools.shell && connection.kind() == "SSH" && !logon.pending();
     let mut transfer = zmodem::Bridge::new(tools.transfer.clone(), output.clone());
     let mut channel = if !tools.shell {
         None
@@ -416,9 +446,15 @@ async fn run(
     let mut health_timer = tokio::time::interval(Duration::from_secs(5));
     health_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut idle = idle::Timer::new(&options.anti_idle, channel.is_some())?;
+    let mut shell_startup =
+        ordinary_shell.then(|| tokio::time::Instant::now() + Duration::from_secs(20));
+    let mut startup_output: Option<prompt::StartupOutput> = None;
     tools
         .logon_pending
         .store(logon.pending(), Ordering::Release);
+    if ordinary_shell && environment.enabled && environment.validate().is_err() {
+        tools.environment_failed.store(true, Ordering::Release);
+    }
     events.set(Status::Ready);
     loop {
         tokio::select! {
@@ -433,12 +469,13 @@ async fn run(
             _=edit_timer.tick(),if contexts.editors.active() && jobs.len()<4=>{let contexts=contexts.clone();let sender=tools.replies.clone();let notifier=events.notifier.clone();jobs.spawn(async move {let result=contexts.sync_edits().await;let result=match result{Ok(None)=>return,Ok(Some(text))=>Ok(tools::Output::Done(text)),Err(error)=>Err(error)};tools::reply(&sender,0,result).await;if let Some(callback)=notifier.lock().ok().and_then(|n|n.clone()){callback();}});},
             _=tokio::time::sleep(Duration::from_millis(50)),if transfer.has_prefix()=>{transfer.flush_text(events).await?;},
             _=transfer_timer.tick(),if transfer.active()=>{if let Some(channel)=&channel && let Err(error)=transfer.tick(channel,events).await {transfer.cancel(channel,Some(format!("{error:#}")),events).await;}},
-            _=idle.wait()=>{
+            _=idle.wait(),if startup_output.is_none()=>{
                 if let Some(data)=idle.tick()
                     && let Some(channel)=&channel
                     && !logon.pending()
                     && !transfer.active() && !transfer.has_prefix()
                 {
+                    shell_startup = None;
                     channel.data(data).await?;
                 }
             },
@@ -446,13 +483,47 @@ async fn run(
                 logon.cancel();
                 let _ = output.try_send("\r\n[SSH] 自动登录等待超时。\r\n".as_bytes().to_vec());
             },
-            message=input.recv()=>match message {
+            _=async {
+                match &startup_output {
+                    Some(output) => tokio::time::sleep_until(output.deadline()).await,
+                    None => std::future::pending().await,
+                }
+            }=>{
+                if let Some(output)=startup_output.take() && let Some(channel)=&channel {
+                    let finished=output.flush();
+                    if finished.environment_failed {
+                        tools.environment_failed.store(true, Ordering::Release);
+                        events.wake();
+                    }
+                    transfer.feed(&finished.bytes,channel,events).await?;
+                }
+            },
+            // Preserve the order of the first keystrokes and the prompt output. The existing
+            // bounded input channel holds keystrokes for the short startup exchange.
+            message=input.recv(),if startup_output.is_none()=>match message {
                 Some(Input::PrepareUpload)=>{
+                    shell_startup = None;
                     logon.cancel();
                     transfer.prepare_upload(events).await?;
                 },
-                Some(Input::Transfer(choice))=>if let Some(channel)=&channel && let Err(error)=transfer.choice(choice,channel,events).await {transfer.cancel(channel,Some(format!("{error:#}")),events).await;},
-                Some(Input::Data(data))=>if let Some(channel)=&channel {
+                Some(Input::Transfer(choice))=>{
+                    shell_startup = None;
+                    if let Some(channel)=&channel && let Err(error)=transfer.choice(choice,channel,events).await {
+                        transfer.cancel(channel,Some(format!("{error:#}")),events).await;
+                    }
+                },
+                Some(Input::InitializeBash(startup))=>{
+                    if shell_startup.take().is_some_and(|deadline| tokio::time::Instant::now() <= deadline)
+                        && !transfer.active() && !transfer.has_prefix()
+                        && let Some(channel)=&channel
+                        && let Some((command,output))=prompt::startup_command(&options, &environment, startup)
+                    {
+                        channel.data(command.as_bytes()).await?;
+                        startup_output=Some(output);
+                    }
+                },
+                Some(Input::Data { bytes: data, terminal_reply })=>if let Some(channel)=&channel {
+                    if !terminal_reply { shell_startup = None; }
                     idle.activity();
                     let interrupt = data.contains(&3);
                     if interrupt {
@@ -468,9 +539,12 @@ async fn run(
                         channel.data(data.as_slice()).await?;
                     }
                 },
-                Some(Input::CancelLogon)=>logon.cancel(),
+                Some(Input::CancelLogon)=>{
+                    shell_startup = None;
+                    logon.cancel();
+                },
                 Some(Input::Answers(_))=>{},None=>break},
-            changed=size.changed()=>{
+            changed=size.changed(),if startup_output.is_none()=>{
                 if changed.is_err(){break;}
                 let (rows,cols)=*size.borrow_and_update();
                 if fixed_size.is_none() && let Some(channel)=&channel {
@@ -481,14 +555,35 @@ async fn run(
                 Some(ChannelMsg::Data{data}|ChannelMsg::ExtendedData{data,..})=>{
                     idle.activity();
                     if let Some(channel)=&channel {
+                        let filtered;
+                        let data=if let Some(output)=&mut startup_output {
+                            match output.receive(&data) {
+                                Some(prompt::Progress::SendEnvironment(payload)) => {
+                                    channel.data(payload.as_slice()).await?;
+                                    continue;
+                                }
+                                Some(prompt::Progress::Finished(finished)) => {
+                                    startup_output=None;
+                                    if finished.environment_failed {
+                                        tools.environment_failed.store(true, Ordering::Release);
+                                        events.wake();
+                                    }
+                                    filtered=finished.bytes;
+                                }
+                                None => continue,
+                            }
+                            filtered.as_slice()
+                        } else {
+                            data.as_ref()
+                        };
                         let was_text = !transfer.active() && !transfer.has_prefix();
-                        if let Err(error)=transfer.feed(&data,channel,events).await {
+                        if let Err(error)=transfer.feed(data,channel,events).await {
                             transfer.cancel(channel,Some(format!("{error:#}")),events).await;
                         }
                         if transfer.active() {
                             logon.cancel();
                         } else if was_text && !transfer.has_prefix() {
-                            logon.observe(&data);
+                            logon.observe(data);
                             if let Some(reply)=logon.reply() {
                                 channel.data(reply.as_slice()).await?;
                             }
@@ -503,18 +598,27 @@ async fn run(
             events.wake();
         }
     }
+    if let Some(output) = startup_output
+        && let Some(channel) = &channel
+    {
+        transfer
+            .feed(&output.flush().bytes, channel, events)
+            .await?;
+    }
     let _ = contexts
         .session
         .disconnect(russh::Disconnect::ByApplication, "", "")
         .await;
     Ok(())
 }
+
 struct ToolIo {
     requests: mpsc::Receiver<tools::Request>,
     replies: mpsc::Sender<tools::Reply>,
     transfer: zmodem::Shared,
     shell: bool,
     logon_pending: Arc<AtomicBool>,
+    environment_failed: Arc<AtomicBool>,
 }
 
 async fn timed<T>(

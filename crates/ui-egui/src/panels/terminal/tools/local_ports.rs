@@ -74,7 +74,7 @@ pub(in crate::panels::terminal) fn render(
             true,
             Some(&|i| snapshot.targets.get(i).is_some_and(Option::is_some)),
         );
-        match action {
+        match action.map(|(_, label)| label) {
             Some("停止") => {
                 state.confirm = state
                     .selected
@@ -111,26 +111,28 @@ fn confirm(ui: &mut Ui, state: &mut State) {
             (owner.pid, owner.name.as_str())
         })
         .collect();
-    let modal =
-        egui::Modal::new(ui.make_persistent_id("stop-local-listeners")).show(ui.ctx(), |ui| {
-            ui.set_width(320.);
-            ui.label(RichText::new("确认停止所选进程").strong());
-            ui.separator();
-            ui.label("确定后将强制终止以下进程。");
-            for (pid, name) in owners.iter().take(8) {
-                ui.label(format!("{name}（PID {pid}）"));
-            }
-            if owners.len() > 8 {
-                ui.label(format!("另有 {} 个进程", owners.len() - 8));
-            }
-            ui.horizontal(|ui| {
-                let stop = ui.button("停止").clicked();
-                let cancel = ui.button("取消").clicked();
-                (stop, cancel)
-            })
-            .inner
+    let (mut stop, mut cancel) = (false, false);
+    let modal = crate::native_dialog::placement::center_modal(
+        ui.ctx(),
+        ui.make_persistent_id("stop-local-listeners"),
+        "确认停止所选进程",
+    )
+    .show(ui.ctx(), |ui| {
+        ui.set_width(320.);
+        ui.label(RichText::new("确认停止所选进程").strong());
+        ui.separator();
+        ui.label("确定后将强制终止以下进程。");
+        for (pid, name) in owners.iter().take(8) {
+            ui.label(format!("{name}（PID {pid}）"));
+        }
+        if owners.len() > 8 {
+            ui.label(format!("另有 {} 个进程", owners.len() - 8));
+        }
+        ui.horizontal(|ui| {
+            stop |= ui.button("停止").clicked();
+            cancel |= ui.button("取消").clicked();
         });
-    let (stop, cancel) = modal.inner;
+    });
     if stop {
         let targets = std::mem::take(&mut state.confirm);
         state.run(ui.ctx(), targets);

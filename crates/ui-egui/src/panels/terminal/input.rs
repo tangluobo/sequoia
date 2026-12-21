@@ -12,16 +12,17 @@ pub(super) fn prepare_paste(
     text: String,
     bracketed: bool,
 ) -> anyhow::Result<Option<String>> {
-    if text.contains(['\r', '\n'])
+    let confirm = text.contains(['\r', '\n'])
         && view
             .ssh_options
             .as_ref()
-            .is_some_and(|options| options.confirm_multiline_paste)
-    {
-        anyhow::ensure!(
-            text.len() <= 1024 * 1024,
-            "单次终端输入最多 1 MiB，请分批粘贴"
-        );
+            .is_some_and(|options| options.confirm_multiline_paste);
+    anyhow::ensure!(
+        text.len() <= 1024 * 1024,
+        "单次终端输入最多 1 MiB，请分批粘贴"
+    );
+    view.clear_selection();
+    if confirm {
         view.pending_paste = Some(text);
         Ok(None)
     } else {
@@ -35,7 +36,14 @@ pub(super) fn paste_dialog(
     pending: &mut Option<String>,
 ) -> Option<String> {
     let text = pending.as_mut()?;
-    let dialog = egui::Modal::new(egui::Id::new(("ssh-paste-confirm", tab))).show(ctx, |ui| {
+    let (mut paste, mut cancel) = (false, false);
+    let dialog = crate::native_dialog::placement::center_modal(
+        ctx,
+        egui::Id::new(("ssh-paste-confirm", tab)),
+        "确认粘贴到 SSH 终端",
+    )
+    .width(440.)
+    .show(ctx, |ui| {
         ui.heading("确认粘贴到 SSH 终端");
         egui::ScrollArea::vertical()
             .max_height(180.)
@@ -47,13 +55,15 @@ pub(super) fn paste_dialog(
                         .desired_width(420.),
                 );
             });
-        ui.horizontal(|ui| (ui.button("粘贴").clicked(), ui.button("取消").clicked()))
-            .inner
+        ui.horizontal(|ui| {
+            paste |= ui.button("粘贴").clicked();
+            cancel |= ui.button("取消").clicked();
+        });
     });
-    if dialog.inner.0 {
+    if paste {
         pending.take()
     } else {
-        if dialog.inner.1 || dialog.should_close() {
+        if cancel || dialog.should_close() {
             pending.take();
         }
         None
@@ -193,8 +203,81 @@ pub(super) fn profile_key(
         };
         return Some(format!("\x1b[{}", char::from(first + number - 1)));
     }
+    if is_xterm(profile)
+        && let Some(sequence) = xterm_modified_key(key, modifiers)
+    {
+        return Some(sequence);
+    }
     terminal_key(key, modifiers, application)
 }
+
+pub(super) fn is_xterm(profile: Option<tomato_core::ssh_terminal::TerminalType>) -> bool {
+    use tomato_core::ssh_terminal::TerminalType;
+    matches!(profile, Some(TerminalType::Xterm | TerminalType::Xterm256))
+}
+
+fn xterm_modified_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<String> {
+    use egui::Key;
+    let parameter =
+        1 + u8::from(modifiers.shift) + 2 * u8::from(modifiers.alt) + 4 * u8::from(modifiers.ctrl);
+    if parameter == 1 || modifiers.mac_cmd {
+        return None;
+    }
+    if key == Key::Tab && parameter == 2 {
+        return Some("\x1b[Z".into());
+    }
+    let (number, suffix) = match key {
+        Key::ArrowUp => (1, 'A'),
+        Key::ArrowDown => (1, 'B'),
+        Key::ArrowRight => (1, 'C'),
+        Key::ArrowLeft => (1, 'D'),
+        Key::Home => (1, 'H'),
+        Key::End => (1, 'F'),
+        Key::F1 => (1, 'P'),
+        Key::F2 => (1, 'Q'),
+        Key::F3 => (1, 'R'),
+        Key::F4 => (1, 'S'),
+        Key::Insert => (2, '~'),
+        Key::Delete => (3, '~'),
+        Key::PageUp => (5, '~'),
+        Key::PageDown => (6, '~'),
+        Key::F5 => (15, '~'),
+        Key::F6 => (17, '~'),
+        Key::F7 => (18, '~'),
+        Key::F8 => (19, '~'),
+        Key::F9 => (20, '~'),
+        Key::F10 => (21, '~'),
+        Key::F11 => (23, '~'),
+        Key::F12 => (24, '~'),
+        _ => return None,
+    };
+    Some(format!("\x1b[{number};{parameter}{suffix}"))
+}
+
+pub(super) fn accept_terminal_input(
+    composition: &mut String,
+    event: &egui::Event,
+    next: Option<&egui::Event>,
+) -> bool {
+    use egui::{Event, ImeEvent};
+    match event {
+        Event::Key { pressed: true, .. } if !composition.is_empty() => {
+            if matches!(
+                next,
+                Some(Event::Ime(ImeEvent::Preedit { .. } | ImeEvent::Commit(_)))
+            ) {
+                return false;
+            }
+            // The platform filters IME-owned key presses. A regular key must not
+            // be lost if the input method left an old preedit on the terminal.
+            composition.clear();
+        }
+        Event::Text(_) | Event::Paste(_) | Event::WindowFocused(false) => composition.clear(),
+        _ => {}
+    }
+    true
+}
+
 pub(super) fn has_control_key(events: &[egui::Event], key: egui::Key) -> bool {
     events.iter().any(|event| matches!(event, egui::Event::Key {
         key: pressed_key, pressed: true, modifiers, ..
@@ -290,7 +373,12 @@ pub(super) fn terminal_key(
         }
         match key {
             Key::Space => return Some("\0".into()),
+            Key::OpenBracket => return Some("\u{1b}".into()),
             Key::Backslash => return Some("\u{1c}".into()),
+            Key::CloseBracket => return Some("\u{1d}".into()),
+            Key::Num6 if modifiers.shift => return Some("\u{1e}".into()),
+            Key::Minus if modifiers.shift => return Some("\u{1f}".into()),
+            Key::Questionmark => return Some("\u{7f}".into()),
             _ => {}
         }
     }
@@ -351,6 +439,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_preedit_never_blocks_search_navigation_or_normal_editing_keys() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let press = |key| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut composition = String::from("候选");
+        let commit = Event::Ime(ImeEvent::Commit("内容".into()));
+        assert!(!accept_terminal_input(
+            &mut composition,
+            &press(Key::Enter),
+            Some(&commit)
+        ));
+        assert_eq!(composition, "候选");
+
+        for key in [
+            Key::Enter,
+            Key::Escape,
+            Key::N,
+            Key::I,
+            Key::Tab,
+            Key::ArrowDown,
+            Key::Home,
+            Key::Delete,
+        ] {
+            composition.push_str("残留候选");
+            assert!(accept_terminal_input(&mut composition, &press(key), None));
+            assert!(composition.is_empty());
+        }
+    }
+
+    #[test]
+    fn xterm_editor_keys_keep_normal_application_and_modified_sequences_distinct() {
+        use egui::{Key, Modifiers};
+        use tomato_core::ssh_terminal::TerminalType;
+        let profile = Some(TerminalType::Xterm256);
+        for (key, modifiers, application, expected) in [
+            (Key::Enter, Modifiers::NONE, true, "\r"),
+            (Key::Escape, Modifiers::NONE, true, "\x1b"),
+            (Key::OpenBracket, Modifiers::CTRL, true, "\x1b"),
+            (Key::Tab, Modifiers::NONE, false, "\t"),
+            (Key::Tab, Modifiers::SHIFT, true, "\x1b[Z"),
+            (Key::ArrowDown, Modifiers::NONE, false, "\x1b[B"),
+            (Key::ArrowDown, Modifiers::NONE, true, "\x1bOB"),
+            (Key::ArrowLeft, Modifiers::CTRL, true, "\x1b[1;5D"),
+            (Key::Home, Modifiers::ALT, false, "\x1b[1;3H"),
+            (Key::End, Modifiers::NONE, true, "\x1bOF"),
+            (Key::PageUp, Modifiers::SHIFT, true, "\x1b[5;2~"),
+            (Key::PageDown, Modifiers::NONE, false, "\x1b[6~"),
+            (Key::Insert, Modifiers::NONE, false, "\x1b[2~"),
+            (Key::Delete, Modifiers::NONE, false, "\x1b[3~"),
+            (Key::F2, Modifiers::NONE, true, "\x1bOQ"),
+            (Key::F5, Modifiers::SHIFT, true, "\x1b[15;2~"),
+            (Key::F12, Modifiers::NONE, true, "\x1b[24~"),
+            (Key::C, Modifiers::CTRL, false, "\x03"),
+            (Key::V, Modifiers::CTRL, false, "\x16"),
+        ] {
+            assert_eq!(
+                profile_key(key, modifiers, application, profile).as_deref(),
+                Some(expected),
+                "{key:?}"
+            );
+        }
+        assert_eq!(profile_key(Key::N, Modifiers::NONE, true, profile), None);
+        assert_eq!(profile_key(Key::I, Modifiers::NONE, true, profile), None);
+        assert_eq!(
+            profile_key(
+                Key::Tab,
+                Modifiers::SHIFT,
+                false,
+                Some(TerminalType::Tvi925)
+            )
+            .as_deref(),
+            Some("\x1bI")
+        );
+    }
+
+    #[test]
     fn ssh_key_mapping_respects_modifiers_and_multiline_paste_stays_pending() {
         use tomato_core::ssh_terminal::{KeyMapping, Options};
         let mut view = crate::tabs::terminal::TerminalViewState {
@@ -377,17 +546,21 @@ mod tests {
             mapped_key(options, egui::Key::F5, egui::Modifiers::NONE),
             None
         );
+        view.selection_snapshot = Some("abc\ndef".into());
         assert_eq!(
             prepare_paste(&mut view, "abc\ndef".into(), true).unwrap(),
             None
         );
         assert_eq!(view.pending_paste.as_deref(), Some("abc\ndef"));
+        assert!(!view.has_selection());
+        view.selection_snapshot = Some("abc".into());
         assert_eq!(
             prepare_paste(&mut view, "abc".into(), true)
                 .unwrap()
                 .as_deref(),
             Some("\x1b[200~abc\x1b[201~")
         );
+        assert!(!view.has_selection());
     }
     #[test]
     fn modal_password_keeps_input_while_the_background_terminal_is_ready() {

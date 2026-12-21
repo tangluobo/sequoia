@@ -951,6 +951,13 @@ impl WgpuWinitRunning<'_> {
         let mut shared = shared.borrow_mut();
 
         let viewport_id = shared.viewport_from_window.get(&window_id).copied();
+        // Windows moves an existing surface without changing its contents. A repaint
+        // for an immediate viewport would redraw its parent and child during the move.
+        let move_only = cfg!(target_os = "windows")
+            && matches!(event, winit::event::WindowEvent::Moved(_))
+            && viewport_id
+                .and_then(|id| shared.viewports.get(&id))
+                .is_some_and(|viewport| viewport.class == ViewportClass::Immediate);
 
         // On Windows, if a window is resized by the user, it should repaint synchronously, inside the
         // event handler. If this is not done, the compositor will assume that the window does not want
@@ -1076,7 +1083,7 @@ impl WgpuWinitRunning<'_> {
 
         if integration.should_close() {
             EventResult::CloseRequested
-        } else if event_response.repaint {
+        } else if event_response.repaint && !move_only {
             if repaint_asap {
                 EventResult::RepaintNow(window_id)
             } else {

@@ -1,3 +1,4 @@
+mod bash;
 pub mod control;
 pub mod cursor;
 pub(crate) mod key_actions;
@@ -26,6 +27,7 @@ pub struct TerminalViewState {
     pub(crate) mouse: crate::panels::terminal::mouse::State,
     pub(crate) graphics: crate::panels::terminal::graphics::Display,
     pub(crate) key_actions: key_actions::State,
+    pub(crate) bash_startup: bash::Startup,
 }
 
 #[cfg(test)]
@@ -137,6 +139,7 @@ impl TerminalViewState {
         self.mouse = Default::default();
         self.graphics = Default::default();
         self.key_actions.cancel();
+        self.bash_startup = Default::default();
         self.ssh_options = None;
         if let Some(workspace) = &mut self.ssh {
             workspace.reconnected();

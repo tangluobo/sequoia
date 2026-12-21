@@ -1,7 +1,10 @@
 //! Shared Java SessionConfigDialog, preserving unedited connection fields.
 use super::rdp_windows::{global_mode, independent};
 use super::*;
-use tomato_core::ssh_terminal::{APPEARANCE_KEY, Appearance, OPTIONS_KEY, Options, logon};
+use tomato_core::ssh_terminal::{
+    APPEARANCE_KEY, Appearance, OPTIONS_KEY, Options, environment, logon,
+};
+mod layout;
 #[cfg(test)]
 mod tests;
 pub(crate) struct Draft {
@@ -27,6 +30,7 @@ enum SshPage {
     AntiIdle,
     Keyboard,
     Logon,
+    Environment,
 }
 
 struct SshDraft {
@@ -35,6 +39,8 @@ struct SshDraft {
     appearance: Appearance,
     options: Options,
     logon: logon::Logon,
+    environment: environment::Environment,
+    show_environment_values: bool,
     keymap: super::terminal_config::options::KeymapImport,
 }
 
@@ -47,31 +53,10 @@ impl SshDraft {
             appearance: appearance.unwrap_or_else(|| global.ssh_appearance()),
             options: Options::from_connection(connection),
             logon: logon::Logon::from_connection(connection),
+            environment: environment::Environment::from_connection(connection),
+            show_environment_values: false,
             keymap: Default::default(),
         }
-    }
-
-    fn navigation(&mut self, ui: &mut Ui) {
-        egui::Panel::left("ssh-session-options")
-            .exact_size(108.)
-            .resizable(false)
-            .show(ui, |ui| {
-                ui.with_layout(
-                    egui::Layout::top_down(egui::Align::Min).with_cross_justify(true),
-                    |ui| {
-                        for (page, label) in [
-                            (SshPage::General, "常规"),
-                            (SshPage::Appearance, "配色与光标"),
-                            (SshPage::Emulation, "终端仿真"),
-                            (SshPage::AntiIdle, "防空闲"),
-                            (SshPage::Keyboard, "键盘与粘贴"),
-                            (SshPage::Logon, "自动登录"),
-                        ] {
-                            ui.selectable_value(&mut self.page, page, label);
-                        }
-                    },
-                );
-            });
     }
 
     fn page(
@@ -106,6 +91,9 @@ impl SshDraft {
                 options::keyboard(ui, &mut self.options);
             }
             SshPage::Logon => options::logon(ui, &mut self.logon),
+            SshPage::Environment => {
+                options::environment(ui, &mut self.environment, &mut self.show_environment_values)
+            }
             SshPage::General => {}
         }
     }
@@ -184,119 +172,15 @@ impl TomatoApp {
             egui::ViewportId::from_hash_of(("rdp-session", &draft.tab)),
             egui::ViewportBuilder::default()
                 .with_title(format!("会话配置 - {}", draft.name))
-                .with_inner_size(if draft.ssh.is_some() {
-                    [680., 430.]
-                } else {
-                    [380., if draft.rdp { 195. } else { 160. }]
-                })
+                .with_inner_size(layout::window_size(&draft))
                 .with_resizable(false),
             |ui, _| {
-                let bounds = ui.max_rect();
-                ui.painter().rect_filled(bounds, 0, Color32::from_gray(244));
-                ui.scope_builder(
-                    egui::UiBuilder::new().max_rect(bounds.shrink2(egui::vec2(20., 10.))),
-                    |ui| {
-                        ui.style_mut().override_font_id =
-                            Some(crate::native_dialog::font(ctx, 12.));
-                        if let Some(ssh) = &mut draft.ssh {
-                            ssh.navigation(ui);
-                        }
-                        ui.add_space(12.);
-                        if let Some(ssh) = &mut draft.ssh
-                            && ssh.page != SshPage::General
-                        {
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, true])
-                                .max_height((ui.available_height() - 62.).max(80.))
-                                .show(ui, |ui| ssh.page(ui, &self.settings, self.runtime.as_ref()));
-                        } else {
-                            egui::Grid::new("session-settings")
-                                .spacing([10., 10.])
-                                .show(ui, |ui| {
-                                    ui.label("回滚行数:");
-                                    ui.add_enabled_ui(!draft.inherited[0], |ui| {
-                                        let id = draft.editor.prepare(ui, "scrollback");
-                                        ui.add(
-                                            TextEdit::singleline(&mut draft.scrollback)
-                                                .id(id)
-                                                .desired_width(80.),
-                                        );
-                                    });
-                                    if ui
-                                        .checkbox(&mut draft.inherited[0], "使用全局配置")
-                                        .changed()
-                                    {
-                                        draft.scrollback =
-                                            self.settings.scrollback_lines.to_string();
-                                    }
-                                    ui.end_row();
-                                    ui.label("默认文件视图:");
-                                    ui.add_enabled_ui(!draft.inherited[1], |ui| {
-                                        mode_combo(
-                                            ui,
-                                            "file-mode",
-                                            &mut draft.file_mode,
-                                            &[
-                                                ("ICON", "图标视图"),
-                                                ("LIST", "详细列表"),
-                                                ("COLUMN", "多列列表"),
-                                            ],
-                                        );
-                                    });
-                                    if ui
-                                        .checkbox(&mut draft.inherited[1], "使用全局配置")
-                                        .changed()
-                                    {
-                                        draft.file_mode =
-                                            self.settings.ssh_default_file_view_mode.clone();
-                                    }
-                                    ui.end_row();
-                                    if draft.rdp {
-                                        ui.label("打开方式:");
-                                        ui.add_enabled_ui(!draft.inherited[2], |ui| {
-                                            mode_combo(
-                                                ui,
-                                                "rdp-mode",
-                                                &mut draft.mode,
-                                                &[("WINDOW", "独立窗口"), ("TAB", "连接标签页")],
-                                            );
-                                        });
-                                        if ui
-                                            .checkbox(&mut draft.inherited[2], "使用全局配置")
-                                            .changed()
-                                        {
-                                            draft.mode = if global_mode(&self.settings)
-                                                .eq_ignore_ascii_case("TAB")
-                                            {
-                                                "TAB"
-                                            } else {
-                                                "WINDOW"
-                                            }
-                                            .into();
-                                        }
-                                        ui.end_row();
-                                    }
-                                });
-                        }
-                        if let Some(error) = &draft.error {
-                            ui.colored_label(Color32::RED, error);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("取消").clicked() {
-                                result = Some(false);
-                            }
-                            if ui.button("确定").clicked() {
-                                result = Some(true);
-                            }
-                        });
-                        if ui.input(|input| {
-                            input.viewport().close_requested()
-                                || input.key_pressed(egui::Key::Escape)
-                        }) {
-                            result = Some(false);
-                        }
-                    },
-                );
+                result = layout::show(ui, &mut draft, &self.settings, self.runtime.as_ref());
+                if ui.input(|input| {
+                    input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
+                }) {
+                    result = Some(false);
+                }
             },
         );
         if result == Some(false) {
@@ -305,7 +189,11 @@ impl TomatoApp {
         }
         if result == Some(true) {
             if let Some(ssh) = &draft.ssh
-                && let Err(error) = ssh.options.validate().and_then(|()| ssh.logon.validate())
+                && let Err(error) = ssh
+                    .options
+                    .validate()
+                    .and_then(|()| ssh.logon.validate())
+                    .and_then(|()| ssh.environment.validate())
             {
                 draft.error = Some(error.to_string());
                 self.session_config = Some(draft);
@@ -403,6 +291,18 @@ impl Draft {
                     ),
                 ));
             }
+            let environment = environment::Environment::from_connection(connection);
+            if ssh.environment != environment {
+                values.push((
+                    environment::KEY,
+                    merge_fields(
+                        connection,
+                        environment::KEY,
+                        serde_json::json!(environment),
+                        serde_json::json!(ssh.environment),
+                    ),
+                ));
+            }
         }
         values
     }
@@ -429,19 +329,4 @@ fn merge_fields(
         }
     }
     serde_json::Value::Object(saved)
-}
-fn mode_combo(ui: &mut Ui, id: &str, value: &mut String, choices: &[(&str, &str)]) {
-    let label = choices
-        .iter()
-        .find(|(key, _)| *key == value)
-        .map(|(_, label)| *label)
-        .unwrap_or(choices[0].1);
-    egui::ComboBox::from_id_salt(id)
-        .width(95.)
-        .selected_text(label)
-        .show_ui(ui, |ui| {
-            for (key, label) in choices {
-                ui.selectable_value(value, (*key).into(), *label);
-            }
-        });
 }

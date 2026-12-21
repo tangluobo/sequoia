@@ -1,5 +1,66 @@
 use super::*;
 
+#[test]
+fn terminal_tools_divider_draws_one_pixel_and_drags_from_beside_the_line() {
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, ViewportId, ViewportInfo, pos2};
+
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let ctx = egui::Context::default();
+        let bounds = Rect::from_min_max(Pos2::ZERO, pos2(800., 600.));
+        let mut ratio = 0.703;
+        let mut frame = |events| {
+            let mut terminal = bounds;
+            let mut panel = Rect::NOTHING;
+            let mut input = RawInput {
+                screen_rect: Some(bounds),
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                ViewportId::ROOT,
+                ViewportInfo {
+                    native_pixels_per_point: Some(scale),
+                    ..Default::default()
+                },
+            );
+            let mut output = ctx.run_ui(input, |ui| {
+                terminal = bounds;
+                panel = split_tools(ui, &mut terminal, &mut ratio);
+            });
+            output.textures_delta.clear();
+            let separator = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == Color32::from_gray(229) => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect("divider is painted");
+            assert_eq!(separator.left(), terminal.right());
+            assert_eq!(separator.right(), panel.left());
+            assert!((separator.width() * scale - 1.0).abs() < 0.001);
+            let pixel_x = separator.left() * scale;
+            assert!((pixel_x - pixel_x.round()).abs() < 0.001);
+            (separator, output.platform_output.cursor_icon)
+        };
+        let (divider, _) = frame(vec![]);
+        let start = pos2(divider.left() + 2., divider.center().y);
+        let (_, cursor) = frame(vec![Event::PointerMoved(start)]);
+        assert_eq!(cursor, egui::CursorIcon::ResizeHorizontal);
+        frame(vec![Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }]);
+        frame(vec![Event::PointerMoved(pos2(620., start.y))]);
+        let (divider, _) = frame(vec![]);
+        assert!((divider.left() - 620.).abs() < scale.recip());
+    }
+}
+
 fn read(tab: &mut Tab) {
     let Panel::Terminal {
         session,
@@ -61,6 +122,84 @@ fn clipboard_actions_leave_the_terminal_ready_for_keyboard_input() -> anyhow::Re
     if let Panel::Terminal { session, .. } = tab.panel {
         runtime.block_on(session.shutdown());
     }
+    Ok(())
+}
+
+#[test]
+fn normal_enter_and_typing_reach_the_terminal_after_stale_ime_preedit() -> anyhow::Result<()> {
+    use egui::{Event, ImeEvent, Key, Modifiers};
+
+    let directory = tempfile::tempdir()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut connection = tomato_core::Connection::new("LOCAL_TERMINAL");
+    connection.set("terminalType", "cmd");
+    connection.set(
+        "localDirectoryPath",
+        directory.path().to_string_lossy().as_ref(),
+    );
+    let mut tab = crate::tabs::create_tab(connection, Some(runtime.handle()))?;
+    wait(&mut tab, ">");
+    let ctx = egui::Context::default();
+    let mut icons = crate::icons::Icons::default();
+    let mut frame = |tab: &mut Tab, events| {
+        read(tab);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 700.),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                render(ui, tab, &mut icons);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let enter = |pressed| Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut tab, vec![]);
+    frame(&mut tab, vec![]);
+    frame(
+        &mut tab,
+        vec![Event::Text("echo inactive-preedit-enter".into())],
+    );
+    frame(
+        &mut tab,
+        vec![Event::Ime(ImeEvent::Preedit {
+            text: "old candidate".into(),
+            active_range_chars: None,
+        })],
+    );
+    frame(&mut tab, vec![enter(true), enter(false)]);
+    frame(
+        &mut tab,
+        vec![
+            Event::Text("echo follow-up-keyboard".into()),
+            enter(true),
+            enter(false),
+        ],
+    );
+    wait_until(&mut tab, "commands after stale IME candidate", |content| {
+        content.lines().any(|line| line == "inactive-preedit-enter")
+            && content.lines().any(|line| line == "follow-up-keyboard")
+    });
+    let Panel::Terminal { session, view, .. } = tab.panel else {
+        unreachable!()
+    };
+    assert!(view.composition.is_empty());
+    runtime.block_on(session.shutdown());
     Ok(())
 }
 

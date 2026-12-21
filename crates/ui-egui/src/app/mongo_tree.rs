@@ -292,16 +292,19 @@ impl TomatoApp {
             .is_some_and(|h| h.busy);
         let mut accept = false;
         let mut cancel = false;
-        egui::Window::new(match dialog.kind {
+        let window = crate::native_dialog::Window::new(match dialog.kind {
             Kind::Database if dialog.initial_step => "初始集合",
             Kind::Database => "新建 MongoDB 数据库",
             Kind::Create => "新建集合",
             Kind::Rename => "重命名集合",
             Kind::Drop => "删除集合",
-        })
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
+        });
+        let window = if matches!(dialog.kind, Kind::Drop) {
+            crate::native_dialog::placement::center_window(ctx, window)
+        } else {
+            window
+        };
+        window.collapsible(false).resizable(false).show(ctx, |ui| {
             match dialog.kind {
                 Kind::Drop => {
                     ui.label(format!("确定删除集合 “{}” 吗？", dialog.target.collection));
@@ -332,8 +335,8 @@ impl TomatoApp {
                 }
             }
             ui.horizontal(|ui| {
-                accept = ui.add_enabled(!busy, egui::Button::new("确定")).clicked();
-                cancel = ui.button("取消").clicked();
+                accept |= ui.add_enabled(!busy, egui::Button::new("确定")).clicked();
+                cancel |= ui.button("取消").clicked();
             });
         });
         if cancel {

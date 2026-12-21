@@ -515,6 +515,33 @@ async fn dns_rejection(order: &mut instant_acme::Order) -> Result<String> {
     Ok(failures.join("；"))
 }
 
+fn file_basename(domain: &str) -> String {
+    domain
+        .replace('*', "wildcard")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn nginx_filenames(name: &str) -> [String; 2] {
+    [format!("{name}.pem"), format!("{name}.key")]
+}
+
+pub fn deployment_filenames(domain: &str) -> Result<[String; 2]> {
+    let files = nginx_filenames(&file_basename(&normalize_domain(domain)?));
+    ensure!(
+        files.iter().all(|name| name.len() <= 255),
+        "域名生成的证书文件名超过远程文件系统长度限制"
+    );
+    Ok(files)
+}
+
 pub fn package(
     r: &Request,
     chain: &str,
@@ -525,26 +552,16 @@ pub fn package(
     ensure!(!certs.is_empty(), "证书链为空");
     let first = pem::encode(&certs[0]);
     let private = pem::parse(key)?;
-    let name = r
-        .domain
-        .replace('*', "wildcard")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "._-".contains(c) {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
+    let name = file_basename(&r.domain);
     let mut files = BTreeMap::new();
     for kind in &r.server_types {
         let mut put = |directory: &str, name: &str, value: &str| {
             files.insert(format!("{directory}/{name}"), value.as_bytes().to_vec());
         };
         if kind.starts_with("Nginx") {
-            put("nginx", &format!("{name}.pem"), chain);
-            put("nginx", &format!("{name}.key"), key);
+            let [certificate, private_key] = nginx_filenames(&name);
+            put("nginx", &certificate, chain);
+            put("nginx", &private_key, key);
         } else if kind.starts_with("Apache") {
             put("apache", &format!("{name}.crt"), &first);
             put("apache", &format!("{name}-chain.crt"), chain);

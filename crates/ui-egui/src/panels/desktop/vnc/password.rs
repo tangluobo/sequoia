@@ -1,5 +1,5 @@
 //! PasswordPromptDialog for the current RFB handshake.
-use egui::{Color32, Context, Id, Key, Modifiers, RichText, TextEdit};
+use egui::{Color32, Context, Id, RichText, TextEdit};
 
 pub(in crate::panels::desktop) enum Action {
     Submit,
@@ -17,7 +17,9 @@ pub(in crate::panels::desktop) fn show(
     let first_frame = view.vnc_password_editor.is_none();
     let editor = view.vnc_password_editor.get_or_insert_default();
     let mut action = None;
-    let dialog = egui::Modal::new(id)
+    let dialog = crate::native_dialog::Modal::new(id, "输入 VNC 密码")
+        .width(348.)
+        .decorations(false)
         .frame(egui::Frame::NONE)
         .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
@@ -61,6 +63,15 @@ pub(in crate::panels::desktop) fn show(
             );
             let close =
                 Rect::from_min_max(pos2(title.right() - 36., title.top()), title.right_bottom());
+            let caption = Rect::from_min_max(title.min, close.left_bottom());
+            if cfg!(windows)
+                && !ui.ctx().embed_viewports()
+                && ui
+                    .interact(caption, id.with("caption"), Sense::drag())
+                    .drag_started()
+            {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
             let close_response = ui.interact(close, id.with("close"), Sense::click());
             if close_response.hovered() {
                 ui.painter()
@@ -160,27 +171,10 @@ pub(in crate::panels::desktop) fn show(
                 action = Some(Action::Cancel);
             }
         });
-    if dialog.is_top_modal && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-    {
+    if dialog.cancel_requested() {
         return Some(Action::Cancel);
     }
-    if dialog.is_top_modal
-        && !first_frame
-        && action.is_none()
-        && ctx.input(|input| {
-            input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key: Key::Enter,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            })
-        })
-    {
+    if !first_frame && action.is_none() && dialog.enter_pressed() {
         action = Some(Action::Submit);
     }
     match action {

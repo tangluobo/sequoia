@@ -143,6 +143,7 @@ enum Purpose {
     },
     ToolConversion,
     Certificate,
+    CertificateSettings,
     CertificateBuckets,
     Normal,
     TableSave,
@@ -753,8 +754,7 @@ impl TomatoApp {
                         })
                         .cloned()
                     {
-                        app.ssh_hosts.entry(c.id.clone()).or_default();
-                        app.open_connection(c);
+                        app.open_ssh_tree_host(c);
                         if let Some(tab) = app.tabs.last_mut()
                             && let Panel::Terminal { view, .. } = &mut tab.panel
                             && let Some(w) = &mut view.ssh

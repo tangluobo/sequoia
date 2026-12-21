@@ -13,109 +13,106 @@ pub(super) fn render(ui: &mut Ui, view: &mut State, busy: bool, action: &mut Opt
         };
         let focus = std::mem::take(&mut view.dialog_focus);
         let mut open = true;
-        egui::Window::new(title)
-            .id(ui.id().with("redis-operation"))
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(360.)
-            .show(ui.ctx(), |ui| {
-                ui.spacing_mut().button_padding = egui::vec2(10., 3.);
-                ui.spacing_mut().interact_size.y = 23.;
-                ui.add_enabled_ui(!busy && view.failure.is_none(), |ui| {
-                    match dialog {
-                        Dialog::Add { key, kind, text } => {
-                            ui.label("Key:");
-                            let id = view.dialog_editors[0].prepare(ui, "redis-dialog-main");
-                            let response =
-                                ui.add(TextEdit::singleline(key).id(id).desired_width(340.));
-                            if focus {
-                                response.request_focus();
-                            }
-                            ui.label("类型:");
-                            egui::ComboBox::from_id_salt("redis-new-type")
-                                .width(340.)
-                                .selected_text(kind.to_uppercase())
-                                .show_ui(ui, |ui| {
-                                    for value in ["string", "list", "set", "zset", "hash"] {
-                                        ui.selectable_value(
-                                            kind,
-                                            value.into(),
-                                            value.to_uppercase(),
-                                        );
-                                    }
-                                });
-                            ui.label("值:");
-                            let id = view.dialog_editors[1].prepare(ui, "redis-dialog-value");
-                            ui.add(
-                                TextEdit::multiline(text)
-                                    .id(id)
-                                    .desired_width(340.)
-                                    .desired_rows(5),
-                            );
+        crate::native_dialog::placement::center_window(
+            ui.ctx(),
+            crate::native_dialog::Window::new(title),
+        )
+        .id(ui.id().with("redis-operation"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(360.)
+        .show(ui.ctx(), |ui| {
+            ui.spacing_mut().button_padding = egui::vec2(10., 3.);
+            ui.spacing_mut().interact_size.y = 23.;
+            ui.add_enabled_ui(!busy && view.failure.is_none(), |ui| {
+                match dialog {
+                    Dialog::Add { key, kind, text } => {
+                        ui.label("Key:");
+                        let id = view.dialog_editors[0].prepare(ui, "redis-dialog-main");
+                        let response = ui.add(TextEdit::singleline(key).id(id).desired_width(340.));
+                        if focus {
+                            response.request_focus();
                         }
-                        Dialog::Rename { key, name } => {
-                            ui.add(egui::Label::new(format!("原Key名: {key}")).wrap());
-                            ui.label("新Key名：");
-                            let id = view.dialog_editors[0].prepare(ui, "redis-dialog-main");
-                            let response =
-                                ui.add(TextEdit::singleline(name).id(id).desired_width(340.));
-                            if focus {
-                                response.request_focus();
-                            }
-                        }
-                        Dialog::Ttl { key, seconds } => {
-                            ui.add(egui::Label::new(format!("Key: {key}")).wrap());
-                            ui.label("过期时间（秒），-1 表示永不过期:");
-                            let id = view.dialog_editors[0].prepare(ui, "redis-dialog-main");
-                            let response =
-                                ui.add(TextEdit::singleline(seconds).id(id).desired_width(340.));
-                            if focus {
-                                response.request_focus();
-                            }
-                        }
-                        Dialog::Delete { keys } => {
-                            let message = if keys.len() == 1 {
-                                format!("确定要删除Key \"{}\" 吗？", keys[0])
-                            } else {
-                                format!("确定要删除选中的 {} 个Key吗？", keys.len())
-                            };
-                            ui.add(egui::Label::new(message).wrap());
-                            if (2..=10).contains(&keys.len()) {
-                                ScrollArea::both().max_height(200.).show(ui, |ui| {
-                                    ui.label("将删除以下Key：");
-                                    for key in keys.iter() {
-                                        ui.label(key);
-                                    }
-                                });
-                            } else if keys.len() > 10 {
-                                ui.label(format!("将删除 {} 个Key", keys.len()));
-                            }
+                        ui.label("类型:");
+                        egui::ComboBox::from_id_salt("redis-new-type")
+                            .width(340.)
+                            .selected_text(kind.to_uppercase())
+                            .show_ui(ui, |ui| {
+                                for value in ["string", "list", "set", "zset", "hash"] {
+                                    ui.selectable_value(kind, value.into(), value.to_uppercase());
+                                }
+                            });
+                        ui.label("值:");
+                        let id = view.dialog_editors[1].prepare(ui, "redis-dialog-value");
+                        ui.add(
+                            TextEdit::multiline(text)
+                                .id(id)
+                                .desired_width(340.)
+                                .desired_rows(5),
+                        );
+                    }
+                    Dialog::Rename { key, name } => {
+                        ui.add(egui::Label::new(format!("原Key名: {key}")).wrap());
+                        ui.label("新Key名：");
+                        let id = view.dialog_editors[0].prepare(ui, "redis-dialog-main");
+                        let response =
+                            ui.add(TextEdit::singleline(name).id(id).desired_width(340.));
+                        if focus {
+                            response.request_focus();
                         }
                     }
-                    ui.horizontal(|ui| {
-                        let accept = ui
-                            .button(if matches!(dialog, Dialog::Delete { .. }) {
-                                "删除"
-                            } else {
-                                "确定"
-                            })
-                            .clicked();
-                        if accept {
-                            match submit(dialog) {
-                                Ok(Some(next)) => *action = Some(next),
-                                Ok(None) => close = true,
-                                Err(error) => validation = Some(error),
-                            }
+                    Dialog::Ttl { key, seconds } => {
+                        ui.add(egui::Label::new(format!("Key: {key}")).wrap());
+                        ui.label("过期时间（秒），-1 表示永不过期:");
+                        let id = view.dialog_editors[0].prepare(ui, "redis-dialog-main");
+                        let response =
+                            ui.add(TextEdit::singleline(seconds).id(id).desired_width(340.));
+                        if focus {
+                            response.request_focus();
                         }
-                        close |= ui.button("取消").clicked();
-                    });
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                        close = true;
                     }
+                    Dialog::Delete { keys } => {
+                        let message = if keys.len() == 1 {
+                            format!("确定要删除Key \"{}\" 吗？", keys[0])
+                        } else {
+                            format!("确定要删除选中的 {} 个Key吗？", keys.len())
+                        };
+                        ui.add(egui::Label::new(message).wrap());
+                        if (2..=10).contains(&keys.len()) {
+                            ScrollArea::both().max_height(200.).show(ui, |ui| {
+                                ui.label("将删除以下Key：");
+                                for key in keys.iter() {
+                                    ui.label(key);
+                                }
+                            });
+                        } else if keys.len() > 10 {
+                            ui.label(format!("将删除 {} 个Key", keys.len()));
+                        }
+                    }
+                }
+                ui.horizontal(|ui| {
+                    let accept = ui
+                        .button(if matches!(dialog, Dialog::Delete { .. }) {
+                            "删除"
+                        } else {
+                            "确定"
+                        })
+                        .clicked();
+                    if accept {
+                        match submit(dialog) {
+                            Ok(Some(next)) => *action = Some(next),
+                            Ok(None) => close = true,
+                            Err(error) => validation = Some(error),
+                        }
+                    }
+                    close |= ui.button("取消").clicked();
                 });
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    close = true;
+                }
             });
+        });
         close |= !open && !busy;
     }
     if close {
@@ -137,7 +134,7 @@ pub(super) fn render(ui: &mut Ui, view: &mut State, busy: bool, action: &mut Opt
         let mut open = true;
         let mut dismiss = false;
         let focus = std::mem::take(&mut failure.focus);
-        egui::Window::new(failure.title)
+        crate::native_dialog::Window::new(failure.title)
             .id(ui.id().with("redis-failure"))
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)

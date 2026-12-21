@@ -111,23 +111,10 @@ pub(super) fn row(
     };
     response.dnd_release_payload::<Payload>().map(|_| action)
 }
-pub(super) fn root(
-    ui: &Ui,
-    viewport: egui::Rect,
-    content_height: f32,
-    offset: f32,
-    enabled: bool,
-) -> Option<Action> {
+pub(super) fn root(ui: &Ui, blank: egui::Rect, enabled: bool) -> Option<Action> {
     if !enabled {
         return None;
     }
-    let blank = egui::Rect::from_min_max(
-        egui::pos2(
-            viewport.left(),
-            (viewport.top() + content_height - offset).max(viewport.top()),
-        ),
-        viewport.max,
-    );
     let pointer = ui.input(|input| input.pointer.interact_pos())?;
     if !blank.contains(pointer) || blank.height() <= 0. {
         return None;

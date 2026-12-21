@@ -3,6 +3,7 @@ use crate::{Connection, preferences::Preferences};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+pub mod environment;
 pub mod keymap;
 pub mod logon;
 
@@ -289,12 +290,61 @@ pub struct KeyMapping {
     pub kind: keymap::Kind,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptStyle {
+    #[default]
+    Bracketed,
+    Remote,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BashPrompt {
+    Bracketed,
+    Conventional(PromptAttributes),
+}
+
+pub struct BashStartup {
+    pub prompt: BashPrompt,
+    pub text: String,
+    pub wrapped_rows: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PromptAttributes {
+    pub username: TextAttributes,
+    pub hostname: TextAttributes,
+    pub directory: TextAttributes,
+    pub suffix: TextAttributes,
+    pub input: TextAttributes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextAttributes {
+    pub foreground: AnsiColor,
+    pub background: AnsiColor,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub inverse: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnsiColor {
+    #[default]
+    Default,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Options {
     pub terminal_type: TerminalType,
     pub anti_idle: AntiIdle,
     pub backspace: Backspace,
+    pub prompt_style: PromptStyle,
+    pub highlight_bash_paste: bool,
     pub confirm_multiline_paste: bool,
     pub key_mappings: Vec<KeyMapping>,
     pub imported_keymap: Option<keymap::Keymap>,
@@ -388,6 +438,23 @@ pub fn decode_sequence(text: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_ssh_options_default_to_brackets_and_unhighlighted_paste() -> Result<()> {
+        let old: Options = serde_json::from_value(serde_json::json!({"terminalType":"xterm"}))?;
+        assert_eq!(old.prompt_style, PromptStyle::Bracketed);
+        assert!(!old.highlight_bash_paste);
+        let changed = Options {
+            prompt_style: PromptStyle::Remote,
+            highlight_bash_paste: true,
+            ..old
+        };
+        assert_eq!(
+            serde_json::from_value::<Options>(serde_json::to_value(&changed)?)?,
+            changed
+        );
+        Ok(())
+    }
 
     #[test]
     fn terminal_sequences_preserve_literal_text_and_raw_control_bytes() {

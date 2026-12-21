@@ -170,6 +170,7 @@ pub struct Preview {
     pub positioned: bool,
     pub animation: Option<images::Animation>,
     pub confirm_delete: bool,
+    pub confirm_positioned: bool,
     pub action: Option<PreviewAction>,
     pub notice: Option<(String, String)>,
 }
@@ -199,6 +200,7 @@ impl Preview {
             positioned: false,
             animation: None,
             confirm_delete: false,
+            confirm_positioned: false,
             action: None,
             notice: None,
         }

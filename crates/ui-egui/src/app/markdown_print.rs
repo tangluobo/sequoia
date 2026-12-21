@@ -150,48 +150,45 @@ impl TomatoApp {
         if let State::Notice { success, message } = state {
             fixture::complete(ctx, *success, false, message);
         }
-        let dialog = egui::Modal::new(egui::Id::new("markdown-print-dialog"))
-            .backdrop_color(Color32::TRANSPARENT)
-            .show(ctx, |ui| {
-                ui.set_width(326.);
-                match state {
-                    #[cfg(windows)]
-                    State::Pending { control, .. } => {
-                        ui.heading("导出 PDF");
-                        if control.cancelled() {
-                            ui.label("正在取消打印…");
-                        } else if let Some((sent, total)) =
-                            control.read(|progress| (progress.objects, progress.total))
-                            && total != 0
-                        {
-                            ui.label(format!("正在发送页面 {sent}/{total}…"));
-                        } else {
-                            ui.label("正在准备文档，请在系统打印对话框中选择打印机。");
+        let mut confirmed = false;
+        let dialog =
+            crate::native_dialog::Modal::new(egui::Id::new("markdown-print-dialog"), "打印")
+                .backdrop_color(Color32::TRANSPARENT)
+                .show(ctx, |ui| {
+                    ui.set_width(326.);
+                    match state {
+                        #[cfg(windows)]
+                        State::Pending { control, .. } => {
+                            ui.heading("导出 PDF");
+                            if control.cancelled() {
+                                ui.label("正在取消打印…");
+                            } else if let Some((sent, total)) =
+                                control.read(|progress| (progress.objects, progress.total))
+                                && total != 0
+                            {
+                                ui.label(format!("正在发送页面 {sent}/{total}…"));
+                            } else {
+                                ui.label("正在准备文档，请在系统打印对话框中选择打印机。");
+                            }
+                            if ui
+                                .add_enabled(!control.cancelled(), egui::Button::new("取消"))
+                                .clicked()
+                            {
+                                control.cancel();
+                            }
                         }
-                        if ui
-                            .add_enabled(!control.cancelled(), egui::Button::new("取消"))
-                            .clicked()
-                        {
-                            control.cancel();
+                        State::Notice { success, message } => {
+                            ui.heading(if *success {
+                                "导出成功"
+                            } else {
+                                "导出失败"
+                            });
+                            ui.add(egui::Label::new(message).wrap().selectable(true));
+                            confirmed |= ui.button("确定").clicked();
                         }
-                        false
                     }
-                    State::Notice { success, message } => {
-                        ui.heading(if *success {
-                            "导出成功"
-                        } else {
-                            "导出失败"
-                        });
-                        ui.add(egui::Label::new(message).wrap().selectable(true));
-                        ui.button("确定").clicked()
-                    }
-                }
-            });
-        if dialog.inner
-            || (dialog.is_top_modal
-                && ctx
-                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
-        {
+                });
+        if confirmed || dialog.cancel_requested() {
             match state {
                 #[cfg(windows)]
                 State::Pending { control, .. } => control.cancel(),

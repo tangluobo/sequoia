@@ -49,7 +49,7 @@ pub(crate) fn render(
     } else {
         (0..data.rows.len()).collect()
     };
-    let (chosen, mut action) = grid::render(
+    let (chosen, menu) = grid::render(
         ui,
         data,
         grid::State {
@@ -62,6 +62,16 @@ pub(crate) fn render(
         bounded,
         None,
     );
+    if section == Section::Docker
+        && let Some((row, "查看属性")) = menu
+        && let Some(id) = data.rows.get(row).and_then(|row| row.first())
+    {
+        return Some(Intent::SshInspect {
+            connection: connection.clone(),
+            id: id.clone(),
+        });
+    }
+    let mut action = menu.map(|(_, label)| label);
     if let Some(row) = chosen
         && section == Section::Docker
     {
@@ -98,23 +108,11 @@ pub(crate) fn render(
                     });
                 }
             }
-            "属性" if section == Section::Docker => {
-                if let Some(id) = ids.first() {
-                    intent = Some(Intent::SshInspect {
-                        connection: connection.clone(),
-                        id: id.clone(),
-                    });
-                }
-            }
             "查看日志" if section == Section::Docker => {
                 if let Some(id) = ids.first() {
                     workspace.enqueue(
                         section,
-                        Operation::Manage(if action == "属性" {
-                            ManagementAction::DockerInspect(id.clone())
-                        } else {
-                            ManagementAction::DockerLogs(id.clone())
-                        }),
+                        Operation::Manage(ManagementAction::DockerLogs(id.clone())),
                     );
                 }
             }
@@ -190,26 +188,34 @@ pub(crate) fn paint_columns(
     values: &[String],
     widths: &[f32],
     header: bool,
+    leading_status: Option<(usize, Color32)>,
 ) {
-    for (value, width) in values.iter().zip(widths) {
+    for (index, (value, width)) in values.iter().zip(widths).enumerate() {
         let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*width, 24.));
-        ui.painter()
-            .with_clip_rect(rect.intersect(ui.clip_rect()))
-            .text(
-                if header {
-                    rect.center()
-                } else {
-                    rect.left_center() + egui::vec2(5., 0.)
-                },
-                if header {
-                    egui::Align2::CENTER_CENTER
-                } else {
-                    egui::Align2::LEFT_CENTER
-                },
-                value,
-                crate::theme::java_font(if header { 12. } else { 11. }),
-                Color32::from_gray(51),
-            );
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let text_offset = if let Some((column, color)) = leading_status
+            && column == index
+        {
+            painter.circle_filled(rect.left_center() + egui::vec2(8., 0.), 3., color);
+            16.
+        } else {
+            5.
+        };
+        painter.text(
+            if header {
+                rect.center()
+            } else {
+                rect.left_center() + egui::vec2(text_offset, 0.)
+            },
+            if header {
+                egui::Align2::CENTER_CENTER
+            } else {
+                egui::Align2::LEFT_CENTER
+            },
+            value,
+            crate::theme::java_font(if header { 12. } else { 11. }),
+            Color32::from_gray(51),
+        );
         x += width;
     }
 }
@@ -238,5 +244,93 @@ pub(crate) fn select(
         }
         selected.insert(index);
         *anchor = Some(index);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton};
+    use tomato_services::terminal::ssh::tools::Table;
+
+    pub(super) fn table_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let proportional = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("java-ui".into()), proportional);
+        ctx.set_fonts(fonts);
+        ctx
+    }
+
+    #[test]
+    fn inspecting_a_selected_container_uses_the_right_clicked_row() {
+        let ctx = table_context();
+        let connection = tomato_core::Connection::new("SSH");
+        let mut workspace = Workspace::default();
+        let pane = workspace.panes.entry(Section::Docker).or_default();
+        pane.table = Some(Table {
+            section: Section::Docker,
+            columns: ["容器ID", "镜像", "名称", "状态"]
+                .map(str::to_owned)
+                .to_vec(),
+            rows: [
+                ["first-fixture", "alpine", "first-container", "Up"],
+                ["second-fixture", "alpine", "second-container", "Exited"],
+            ]
+            .map(|row| row.map(str::to_owned).to_vec())
+            .to_vec(),
+            detail: String::new(),
+        });
+        pane.selected.extend([0, 1]);
+        let mut frame = |events| {
+            let mut intent = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760., 520.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| intent = render(ui, &mut workspace, Section::Docker, &connection),
+            );
+            output.textures_delta.clear();
+            (output, intent)
+        };
+        let find = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.pos + text.galley.size() / 2.)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let event = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let row = find(&frame(vec![]).0, "second-container");
+        frame(vec![
+            Event::PointerMoved(row),
+            event(row, PointerButton::Secondary, true),
+        ]);
+        frame(vec![event(row, PointerButton::Secondary, false)]);
+        let entry = find(&frame(vec![]).0, "查看属性");
+        frame(vec![
+            Event::PointerMoved(entry),
+            event(entry, PointerButton::Primary, true),
+        ]);
+        let (_, intent) = frame(vec![event(entry, PointerButton::Primary, false)]);
+        assert!(matches!(intent, Some(Intent::SshInspect { id, .. }) if id == "second-fixture"));
+        assert_eq!(workspace.panes[&Section::Docker].selected, [0, 1].into());
     }
 }

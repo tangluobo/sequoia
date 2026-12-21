@@ -7,8 +7,10 @@ pub(crate) mod confirmation;
 pub(crate) mod message;
 pub(crate) mod placement;
 pub(crate) mod spinner;
+mod window;
 pub(crate) use button_paint::State as ButtonState;
 use egui::Color32;
+pub(crate) use window::{Modal, Window};
 pub(crate) fn paint_button(ui: &egui::Ui, rect: egui::Rect, state: ButtonState) {
     button_paint::paint(ui, rect, state);
 }

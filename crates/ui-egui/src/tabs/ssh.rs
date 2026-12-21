@@ -7,6 +7,8 @@ use tomato_services::terminal::{
     ssh::tools::{Entry, Operation, Output, Section, Table},
 };
 mod copy;
+mod directory;
+pub(crate) use directory::{bash_startup, idle_bash_prompt};
 mod files;
 mod monitor;
 mod rename;
@@ -137,6 +139,7 @@ pub struct Workspace {
     pub file_status: Status,
     pub reconnect_requested: bool,
     pub follow_terminal: bool,
+    directory_follow: directory::Follow,
     pub inspector_id: Option<String>,
     pub inspector: Option<inspect::Inspector>,
     pub inspector_notice: Option<(String, String)>,
@@ -178,6 +181,7 @@ impl Default for Workspace {
             file_status: Status::Connecting,
             reconnect_requested: false,
             follow_terminal: true,
+            directory_follow: Default::default(),
             inspector_id: None,
             inspector: None,
             inspector_notice: None,
@@ -226,6 +230,7 @@ impl Workspace {
         self.pending.clear();
         self.file_changes.clear();
         self.latest_listing = None;
+        self.directory_follow = Default::default();
         self.queued.clear();
         self.choosing_transfer = false;
         for pane in self.panes.values_mut() {
@@ -247,7 +252,7 @@ impl Workspace {
     }
     pub fn open(&mut self, section: Section) {
         let was_empty = self.visible.is_empty();
-        self.visible.insert(section);
+        let opened = self.visible.insert(section);
         self.panes.entry(section).or_default();
         self.selected_tool = Some(section);
         if was_empty {
@@ -255,7 +260,31 @@ impl Workspace {
         }
         if section == Section::Files {
             self.ratio = 0.7;
+            if opened {
+                self.directory_follow.changed = true;
+            }
         }
+    }
+    pub(crate) fn set_follow_terminal(&mut self, enabled: bool) {
+        self.follow_terminal = enabled;
+        self.directory_follow.changed = enabled;
+    }
+    pub(crate) fn observe_terminal_directory(
+        &mut self,
+        reported: Option<String>,
+        terminal: &mut vt100::Parser,
+        username: &str,
+        ctx: &egui::Context,
+    ) {
+        if self.standalone.is_none()
+            && self.directory_follow.observe(reported, terminal, username)
+            && self.follows_terminal_directory()
+        {
+            ctx.request_repaint();
+        }
+    }
+    fn follows_terminal_directory(&self) -> bool {
+        self.follow_terminal && self.standalone.is_none() && self.visible.contains(&Section::Files)
     }
     pub fn toggle(&mut self, section: Section) {
         if !self.visible.remove(&section) {
@@ -322,6 +351,12 @@ impl Workspace {
             else {
                 continue;
             };
+            if self.directory_follow.request == Some(reply.id) {
+                self.directory_follow.request = None;
+                if !self.follows_terminal_directory() || self.directory_follow.changed {
+                    continue;
+                }
+            }
             if let Some(request) = image {
                 self.image_reply(request, reply.result, ctx);
                 continue;
@@ -644,9 +679,18 @@ impl Workspace {
         }
         self.poll_image_actions(session);
         while self.pending.len() < 4 {
-            let Some((section, operation)) = self.queued.pop_front() else {
-                break;
-            };
+            let (section, operation, following) =
+                if let Some((section, operation)) = self.queued.pop_front() {
+                    (section, operation, false)
+                } else if self.follows_terminal_directory()
+                    && !self.busy(Section::Files)
+                    && let Some(pane) = self.panes.get(&Section::Files)
+                    && let Some(path) = self.directory_follow.take(&pane.path)
+                {
+                    (Section::Files, Operation::List(path), true)
+                } else {
+                    break;
+                };
             let mutation=!matches!(operation,Operation::ExportFile(_)|Operation::Query(_)|Operation::List(_)|Operation::ReadText(_)|Operation::ReadImage(_)|Operation::Manage(tomato_services::terminal::ssh::tools::ManagementAction::DockerLogs(_)|tomato_services::terminal::ssh::tools::ManagementAction::DockerInspect(_)));
             let image = if let Operation::ReadImage(request) = &operation {
                 Some(request.clone())
@@ -685,6 +729,9 @@ impl Workspace {
                     if listing {
                         self.latest_listing = Some(id);
                     }
+                    if following {
+                        self.directory_follow.request = Some(id);
+                    }
                     self.pending.insert(
                         id,
                         Pending {
@@ -700,7 +747,8 @@ impl Workspace {
                             change,
                         },
                     );
-                    if !(background_image || listing && self.document_active.is_some()) {
+                    if !(background_image || following || listing && self.document_active.is_some())
+                    {
                         self.panes.entry(section).or_default().status = "正在执行…".into();
                     }
                 }

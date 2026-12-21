@@ -30,6 +30,7 @@ pub mod table_design;
 pub mod terminal;
 pub mod text_state;
 pub mod trae;
+pub(crate) mod window_sync;
 pub mod workbench;
 
 pub struct Tab {
@@ -99,6 +100,8 @@ pub enum Panel {
 }
 
 pub struct ToolState {
+    pub(crate) window_sync: Option<Box<window_sync::State>>,
+    pub(crate) usb_writer: Option<Box<crate::panels::usb_writer::State>>,
     pub converter: Option<Box<converter::State>>,
     pub port_mapping: Option<Box<port_mapping::State>>,
     pub downloader: Option<Box<downloader::State>>,
@@ -128,6 +131,9 @@ pub struct ToolState {
 impl ToolState {
     pub fn new(kind: &str) -> Self {
         Self {
+            window_sync: tomato_core::window_sync::Kind::from_tool(kind)
+                .map(|kind| Box::new(window_sync::State::new(kind))),
+            usb_writer: None,
             converter: None,
             port_mapping: None,
             downloader: (kind == "downloader").then(|| {
@@ -306,6 +312,14 @@ pub fn create_tab(
         }
         "TOOL" => {
             let mut tool = ToolState::new(connection.text("toolType"));
+            if let Some(state) = &mut tool.window_sync {
+                state.load(&connection);
+            }
+            if tool.kind == tomato_core::catalog::USB_WRITER.0 {
+                tool.usb_writer = Some(Box::new(crate::panels::usb_writer::State::load(
+                    &connection,
+                )));
+            }
             if tool.kind == "music_downloader" {
                 let mut state = crate::panels::music::State::default();
                 state.set_directory(

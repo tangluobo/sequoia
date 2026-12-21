@@ -14,6 +14,8 @@ pub mod files;
 pub mod game_dungeons;
 pub mod hosts;
 pub mod input_share;
+#[cfg(windows)]
+pub use tomato_native_input::window_sync;
 pub mod json_history;
 pub mod markdown;
 pub mod mongo;

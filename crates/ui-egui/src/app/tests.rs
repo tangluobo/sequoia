@@ -28,7 +28,10 @@ mod table_tabs;
 mod tool_migration;
 mod trae;
 #[cfg(windows)]
+mod usb_writer;
+#[cfg(windows)]
 mod window_focus;
+mod window_sync;
 #[test]
 fn content_undo_skips_caret_moves_redoes_after_navigation_and_lazily_retains_unchanged_sql() {
     use egui::text::{CCursor, CCursorRange};

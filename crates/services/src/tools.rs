@@ -4,6 +4,7 @@ pub mod conversion;
 pub mod icon;
 pub mod music;
 pub mod shortcut;
+pub mod usb_writer;
 
 pub fn convert_image(source: &Path, destination: &Path, width: u32) -> Result<()> {
     let control = crate::backup::Control::default();

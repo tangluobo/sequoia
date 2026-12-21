@@ -29,7 +29,13 @@ pub(super) fn render(
     let mut action = None;
     let mut next = None;
     let mut close = false;
-    let response = egui::Modal::new(egui::Id::new("game-dungeons-editor")).show(ctx, |ui| {
+    let id = egui::Id::new("game-dungeons-editor");
+    let modal = if matches!(editor, Editor::Delete { .. }) {
+        crate::native_dialog::placement::center_modal(ctx, id, "删除")
+    } else {
+        crate::native_dialog::Modal::new(id, "游戏副本管理")
+    };
+    let response = modal.width(440.).show(ctx, |ui| {
         ui.set_width(420.);
         ui.add_enabled_ui(!busy, |ui| {
             match &mut editor {

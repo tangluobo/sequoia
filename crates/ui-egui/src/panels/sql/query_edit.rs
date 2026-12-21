@@ -49,31 +49,34 @@ pub(super) fn render(
         .as_ref()
         .is_some_and(|editing| editing.confirm_delete)
     {
-        egui::Window::new("删除行")
-            .id(id.with("delete-confirm"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
-                let target = &state.editing.as_ref().unwrap().target.table;
-                let count = (0..state.visible_rows())
-                    .filter(|row| state.row_selected(*row))
-                    .count();
-                ui.label(format!(
-                    "确定要从表 {} 中删除选中的 {count} 行吗？此操作不可撤销！",
-                    target.name
-                ));
-                ui.horizontal(|ui| {
-                    if ui.button("确定").clicked() {
-                        state.mark_delete();
-                        deleting = true;
-                    }
-                    if ui.button("取消").clicked()
-                        && let Some(editing) = &mut state.editing
-                    {
-                        editing.confirm_delete = false;
-                    }
-                });
+        crate::native_dialog::placement::center_window(
+            ui.ctx(),
+            crate::native_dialog::Window::new("删除行"),
+        )
+        .id(id.with("delete-confirm"))
+        .collapsible(false)
+        .resizable(false)
+        .show(ui.ctx(), |ui| {
+            let target = &state.editing.as_ref().unwrap().target.table;
+            let count = (0..state.visible_rows())
+                .filter(|row| state.row_selected(*row))
+                .count();
+            ui.label(format!(
+                "确定要从表 {} 中删除选中的 {count} 行吗？此操作不可撤销！",
+                target.name
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("确定").clicked() {
+                    state.mark_delete();
+                    deleting = true;
+                }
+                if ui.button("取消").clicked()
+                    && let Some(editing) = &mut state.editing
+                {
+                    editing.confirm_delete = false;
+                }
             });
+        });
     }
     ui.advance_cursor_after_rect(outer);
     if save || deleting {

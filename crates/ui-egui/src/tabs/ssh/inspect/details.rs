@@ -51,30 +51,36 @@ pub(super) fn format(root: &Value) -> [String; 4] {
     let mut mounts = String::new();
     if let Some(values) = root.get("Mounts").and_then(Value::as_array) {
         for value in values.iter().filter(|v| v.is_object()) {
-            let mode = text(value, "Mode");
-            let mode = if mode.is_empty() {
-                if value.get("RW").and_then(Value::as_bool) == Some(true) {
-                    "rw"
-                } else {
-                    "ro"
-                }
-            } else {
-                mode
-            };
+            let access = value
+                .get("RW")
+                .and_then(Value::as_bool)
+                .map(|rw| if rw { "rw" } else { "ro" });
+            let modes = text(value, "Mode")
+                .split(',')
+                .map(str::trim)
+                .filter(|mode| {
+                    !mode.is_empty() && (access.is_none() || !matches!(*mode, "rw" | "ro"))
+                });
             let kind = text(value, "Type");
-            line(
-                &mut mounts,
-                &format!(
-                    "{} -> {} ({mode}{})",
-                    text(value, "Source"),
-                    text(value, "Destination"),
-                    if kind.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", {kind}")
-                    }
-                ),
-            );
+            let attributes = access
+                .into_iter()
+                .chain(modes)
+                .chain((!kind.is_empty()).then_some(kind))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let source = text(value, "Source");
+            let name = text(value, "Name");
+            let source = match (name, source) {
+                ("", "") => "-".into(),
+                ("", source) | (source, "") => source.to_owned(),
+                (name, source) if name == source => source.to_owned(),
+                (name, source) => format!("{name} · {source}"),
+            };
+            let mut mount = format!("{source} -> {}", text(value, "Destination"));
+            if !attributes.is_empty() {
+                mount.push_str(&format!(" ({attributes})"));
+            }
+            line(&mut mounts, &mount);
         }
     }
     let mut network = String::new();

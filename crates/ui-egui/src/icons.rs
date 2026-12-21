@@ -342,7 +342,8 @@ pub fn tool(kind: &str) -> String {
         "color_transpose_game" => "color-transpose",
         "game_dungeons" => "game-dungeons",
         "screen_recording" => "screen-recording",
-        "input_share" => "input-share",
+        kind if kind == tomato_core::catalog::USB_WRITER.0 => "usb-writer",
+        "input_share" | "keyboard_sync" | "mouse_sync" | "auto_keys" => "input-share",
         _ => return "images/connect/beautiful.png".into(),
     };
     format!("images/connect/tool-icons/{name}.svg")

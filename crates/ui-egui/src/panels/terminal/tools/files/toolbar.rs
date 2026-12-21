@@ -105,7 +105,11 @@ pub(super) fn render(
             .inner_margin(egui::Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut workspace.follow_terminal, "跟随终端");
+                    let mut follow = workspace.follow_terminal;
+                    if ui.checkbox(&mut follow, "跟随终端").changed() {
+                        workspace.set_follow_terminal(follow);
+                        ui.ctx().request_repaint();
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("↑").on_hover_text("上传文件").clicked() {
                             action = Some("上传文件...".into());

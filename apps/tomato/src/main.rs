@@ -45,6 +45,9 @@ impl Desktop {
     }
 }
 fn main() -> eframe::Result {
+    if let Some(code) = tomato_services::tools::usb_writer::worker_entry() {
+        std::process::exit(code);
+    }
     if let Some(code) = tomato_services::data_import::worker_entry() {
         std::process::exit(code);
     }

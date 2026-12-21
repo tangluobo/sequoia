@@ -13,7 +13,10 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
-use tomato_core::Connection;
+use tomato_core::{
+    Connection,
+    ssh_terminal::{AnsiColor, BashPrompt, BashStartup, PromptAttributes, TextAttributes},
+};
 #[path = "ssh_workspace/docker.rs"]
 mod docker;
 #[path = "ssh_workspace/documents.rs"]
@@ -38,6 +41,11 @@ struct Java(
     Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     Arc<std::sync::atomic::AtomicBool>,
 );
+#[derive(Default)]
+struct FollowPeer {
+    input: Vec<u8>,
+    bracketed: bool,
+}
 impl Drop for Java {
     fn drop(&mut self) {
         self.1.take();
@@ -48,6 +56,7 @@ impl Drop for Java {
 #[derive(Clone)]
 enum Mode {
     Shell,
+    Follow(Arc<std::sync::Mutex<FollowPeer>>),
     TerminalOptions,
     Logon(Arc<std::sync::Mutex<usize>>),
     Monitor(Arc<std::sync::atomic::AtomicU64>),
@@ -268,6 +277,10 @@ impl server::Handler for Handler {
         }
         self.shell = Some(id);
         session.channel_success(id)?;
+        if matches!(self.mode, Mode::Follow(_)) {
+            session.data(id, b"\x1b[32mfixture@loopback:~\x1b[0m$ ".to_vec())?;
+            return Ok(());
+        }
         if matches!(self.mode, Mode::Logon(_)) {
             session.data(id, b"owned fixture\r\n\x1b[32mLo".to_vec())?;
             session.data(id, b"gin:\x1b[0m ".to_vec())?;
@@ -376,6 +389,47 @@ impl server::Handler for Handler {
             return Ok(());
         }
         if self.shell != Some(id) {
+            return Ok(());
+        }
+        if let Mode::Follow(peer) = &self.mode {
+            let mut peer = peer.lock().unwrap();
+            ensure!(
+                peer.input.len() + data.len() <= 1024,
+                "Unexpected follow fixture input"
+            );
+            peer.input.extend_from_slice(data);
+            if peer.input.ends_with(b"\r") {
+                if let Some((tag, _)) = std::str::from_utf8(&peer.input)?
+                    .strip_prefix(" : tomato-")
+                    .and_then(|command| command.split_once(';'))
+                {
+                    ensure!(!peer.bracketed, "Shell initialization was repeated");
+                    ensure!(
+                        String::from_utf8_lossy(&peer.input)
+                            .contains(r"[\[\e[0;32m\]\u@\h \w\[\e[0m\]]\$"),
+                        "The source prompt color was dropped: {:?}",
+                        String::from_utf8_lossy(&peer.input)
+                    );
+                    let marker = format!("\n<{tag}>\r\n");
+                    peer.bracketed = true;
+                    session.data(id, peer.input.clone())?;
+                    session.data(id, marker.into_bytes())?;
+                    session.data(id, b"[\x1b[32mfixture@loopback ~\x1b[0m]$ ".to_vec())?;
+                } else {
+                    ensure!(
+                        peer.input == b"cd /logs\r",
+                        "Unexpected follow fixture command"
+                    );
+                    if peer.bracketed {
+                        session.data(id, b"cd /logs\r\n[\x1b[32mfixture@loopback ".to_vec())?;
+                        session.data(id, b"/logs\x1b[0m]$ ".to_vec())?;
+                    } else {
+                        session.data(id, b"cd /logs\r\nfixture@loopback:".to_vec())?;
+                        session.data(id, b"/logs$ ".to_vec())?;
+                    }
+                }
+                peer.input.clear();
+            }
             return Ok(());
         }
         if let Mode::Logon(steps) = &self.mode {
@@ -553,10 +607,7 @@ impl Fixture {
         options: Option<tomato_core::ssh_terminal::Options>,
         logon: Option<tomato_core::ssh_terminal::logon::Logon>,
     ) -> Result<RemoteTerminal> {
-        let mut connection = Connection::new(kind);
-        connection.set("port", self.port);
-        connection.set("username", "fixture");
-        connection.set("password", "fixture-only");
+        let mut connection = self.connection(kind);
         if let Some(options) = options {
             connection.set(
                 tomato_core::ssh_terminal::OPTIONS_KEY,
@@ -569,6 +620,18 @@ impl Fixture {
                 serde_json::json!(logon),
             );
         }
+        self.attach(connection).await
+    }
+
+    fn connection(&self, kind: &str) -> Connection {
+        let mut connection = Connection::new(kind);
+        connection.set("port", self.port);
+        connection.set("username", "fixture");
+        connection.set("password", "fixture-only");
+        connection
+    }
+
+    async fn attach(&self, connection: Connection) -> Result<RemoteTerminal> {
         let terminal = RemoteTerminal::start(
             &tokio::runtime::Handle::current(),
             connection,
@@ -650,6 +713,226 @@ async fn ssh_session_applies_term_and_forwards_idle_sequence_to_the_owned_shell(
     );
     Ok(())
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bash_setup_respects_session_preferences_and_never_follows_user_input() -> Result<()> {
+    use tomato_core::ssh_terminal::{Options, PromptStyle};
+    let fixture = Fixture::start(Mode::Shell).await?;
+    for (style, highlight, already_bracketed, expect_prompt, expect_bind) in [
+        (PromptStyle::Bracketed, false, false, true, true),
+        (PromptStyle::Bracketed, false, true, false, true),
+        (PromptStyle::Remote, false, false, false, true),
+        (PromptStyle::Remote, true, false, false, false),
+    ] {
+        let mut terminal = fixture
+            .terminal_with_options(
+                "SSH",
+                Some(Options {
+                    prompt_style: style,
+                    highlight_bash_paste: highlight,
+                    ..Default::default()
+                }),
+            )
+            .await?;
+        wait_output(&mut terminal, "fixture$ ", false).await?;
+        let prompt = if already_bracketed {
+            BashPrompt::Bracketed
+        } else {
+            BashPrompt::Conventional(PromptAttributes::default())
+        };
+        terminal.initialize_bash(fixture_startup(prompt))?;
+        terminal.initialize_bash(fixture_startup(prompt))?;
+        terminal.write("fixture-user-input")?;
+        let output = wait_output(&mut terminal, "fixture-user-input", false).await?;
+        assert_eq!(
+            output.contains(r"PS1='[\u@\h \w]\$ '"),
+            expect_prompt,
+            "{output:?}"
+        );
+        assert_eq!(
+            output.contains("enable-active-region off"),
+            expect_bind,
+            "{output:?}"
+        );
+        assert_eq!(
+            output.matches("BASH_VERSION").count(),
+            usize::from(expect_prompt || expect_bind)
+        );
+    }
+    let mut terminal = fixture.terminal("SSH").await?;
+    wait_output(&mut terminal, "fixture$ ", false).await?;
+    terminal.write("draft")?;
+    terminal.initialize_bash(fixture_startup(BashPrompt::Conventional(
+        PromptAttributes::default(),
+    )))?;
+    terminal.write("-continues")?;
+    assert_eq!(
+        wait_output(&mut terminal, "-continues", false).await?,
+        "draft-continues"
+    );
+    Ok(())
+}
+
+fn fixture_startup(prompt: BashPrompt) -> BashStartup {
+    BashStartup {
+        prompt,
+        text: "fixture$ ".into(),
+        wrapped_rows: 0,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires TOMATO_TEST_BASH; uses an isolated PTY and loopback SSH"]
+async fn real_readline_setup_keeps_bracketed_paste_without_highlighting() -> Result<()> {
+    let executable =
+        PathBuf::from(std::env::var_os("TOMATO_TEST_BASH").context("Missing Bash path")?);
+    let fixture = Fixture::start(Mode::Readline(executable)).await?;
+    std::fs::write(
+        fixture.root.path().join(".inputrc"),
+        "set enable-active-region on\nset enable-bracketed-paste on\n",
+    )?;
+    let mut terminal = fixture.terminal("SSH").await?;
+    wait_output(&mut terminal, "fixture$", false).await?;
+    let identity = TextAttributes {
+        foreground: AnsiColor::Indexed(2),
+        bold: true,
+        ..Default::default()
+    };
+    terminal.initialize_bash(fixture_startup(BashPrompt::Conventional(
+        PromptAttributes {
+            username: identity,
+            hostname: identity,
+            directory: TextAttributes {
+                foreground: AnsiColor::Indexed(4),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )))?;
+    terminal.write("bind -v\r")?;
+    let settings = wait_output(&mut terminal, "set enable-bracketed-paste on", false).await?;
+    ensure!(
+        !settings.contains("BASH_VERSION")
+            && !settings.contains("PS1='")
+            && !settings.contains(": tomato-")
+            && !settings.contains("fixture$"),
+        "The setup command was echoed into the session: {settings:?}"
+    );
+    ensure!(
+        settings.contains("set enable-active-region off"),
+        "Readline left the active region enabled: {settings:?}"
+    );
+    ensure!(
+        settings.contains("]$") || settings.contains("]#"),
+        "Bash did not show the bracketed prompt: {settings:?}"
+    );
+    terminal.write("printf 'PROMPT_FORMAT:<%s>\\n' \"$PS1\"\r")?;
+    wait_output(
+        &mut terminal,
+        r"PROMPT_FORMAT:<[\[\e[0;1;32m\]\u@\h \[\e[0;34m\]\w\[\e[0m\]]\$ >",
+        false,
+    )
+    .await?;
+    terminal.write("printf 'PASTE_RESULT:<%s>\\n' ")?;
+    terminal.write("\x1b[200~pasted-token\x1b[201~\r")?;
+    wait_output(&mut terminal, "PASTE_RESULT:<pasted-token>", false).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires TOMATO_TEST_BASH; uses an isolated PTY and loopback SSH"]
+async fn real_bash_exports_environment_before_the_first_command_without_echo() -> Result<()> {
+    use tomato_core::ssh_terminal::environment::{Environment, KEY, Variable};
+    let executable =
+        PathBuf::from(std::env::var_os("TOMATO_TEST_BASH").context("Missing Bash path")?);
+    let fixture = Fixture::start(Mode::Readline(executable)).await?;
+    let value = "fixture secret '中文' $(printf expanded) \\ $HOME;";
+    let mut connection = fixture.connection("SSH");
+    connection.set(
+        KEY,
+        serde_json::json!(Environment {
+            enabled: true,
+            variables: vec![
+                Variable {
+                    name: "TOMATO_FIXTURE_VALUE".into(),
+                    value: value.into()
+                },
+                Variable {
+                    name: "TOMATO_FIXTURE_EMPTY".into(),
+                    value: String::new()
+                },
+            ],
+        }),
+    );
+    let mut terminal = fixture.attach(connection).await?;
+    wait_output(&mut terminal, "fixture$", false).await?;
+    terminal.initialize_bash(fixture_startup(BashPrompt::Conventional(
+        PromptAttributes::default(),
+    )))?;
+    terminal.write("printf 'FIRST_%s\\n' ready\r")?;
+    let output = wait_output(&mut terminal, "FIRST_ready", false).await?;
+    ensure!(
+        !output.contains("__tomato_env_")
+            && !output.contains("TOMATO_FIXTURE_VALUE")
+            && !output.contains("fixture secret")
+            && !output.contains(": tomato-"),
+        "Environment initialization was visible: {output:?}"
+    );
+    ensure!(
+        !terminal.environment_failed(),
+        "Bash rejected the fixture environment"
+    );
+    terminal.write(
+        "bash --noprofile --norc -c 'printf \"EXPORTED:[%s]:[%s]\\n\" \"$TOMATO_FIXTURE_VALUE\" \"${TOMATO_FIXTURE_EMPTY-unset}\"'\r",
+    )?;
+    wait_output(&mut terminal, &format!("EXPORTED:[{value}]:[]"), false).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires TOMATO_TEST_BASH and Vim on its PATH; uses an isolated PTY and loopback SSH"]
+async fn real_vim_searches_moves_and_edits_through_the_ssh_pty() -> Result<()> {
+    let executable =
+        PathBuf::from(std::env::var_os("TOMATO_TEST_BASH").context("Missing Bash path")?);
+    let fixture = Fixture::start(Mode::Readline(executable)).await?;
+    let file = fixture.root.path().join("owned-vi.txt");
+    std::fs::write(
+        &file,
+        "start\nneedle first\nneedle second\nneedle third\nend\n",
+    )?;
+    let mut terminal = fixture.terminal("SSH").await?;
+    wait_output(&mut terminal, "fixture$", false).await?;
+    terminal
+        .write("vim -Nu NONE -N -i NONE -n -c 'set ttimeout ttimeoutlen=30' -- owned-vi.txt\r")?;
+    let screen = wait_output(&mut terminal, "needle third", false).await?;
+    let down = if screen.contains("\x1b[?1h") {
+        "\x1bOB"
+    } else {
+        "\x1b[B"
+    };
+    terminal.write("gg0/needle\rniEDIT ")?;
+    wait_output(&mut terminal, "EDIT", false).await?;
+    vim_escape(&terminal).await?;
+    terminal.write("NA DONE")?;
+    wait_output(&mut terminal, "DONE", false).await?;
+    vim_escape(&terminal).await?;
+    terminal.write(&format!("{down}0i> "))?;
+    vim_escape(&terminal).await?;
+    terminal.write(":wq\r")?;
+    wait_output(&mut terminal, "fixture$", false).await?;
+    assert_eq!(
+        std::fs::read_to_string(file)?.replace("\r\n", "\n"),
+        "start\nneedle first DONE\n> EDIT needle second\nneedle third\nend\n"
+    );
+    Ok(())
+}
+
+async fn vim_escape(terminal: &RemoteTerminal) -> Result<()> {
+    terminal.write("\x1b")?;
+    // Vim must disambiguate a standalone Escape from the prefix of a key sequence.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires TOMATO_TEST_BASH pointing to an installed Bash; isolated PTY and loopback SSH"]
 async fn real_readline_completes_tab_and_erases_backspace() -> Result<()> {
@@ -1276,6 +1559,7 @@ async fn capture_native_and_original_ssh_tools() -> Result<()> {
     .then(|| Arc::new(std::sync::Mutex::new(docker::Peer::default())));
     let monitor_peer =
         (fixture_mode == "monitor").then(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
+    let follow_peer = (fixture_mode == "follow").then(Arc::default);
     let fixture = Fixture::start(
         monitor_peer
             .as_ref()
@@ -1290,11 +1574,18 @@ async fn capture_native_and_original_ssh_tools() -> Result<()> {
                             .map(|peer| Mode::Storage(peer.clone()))
                     })
             })
+            .or_else(|| follow_peer.clone().map(Mode::Follow))
             .unwrap_or(Mode::Shell),
     )
     .await?;
     std::fs::create_dir(fixture.root.path().join("logs"))?;
     std::fs::write(fixture.root.path().join("配置.json"), "{\"fixture\":true}")?;
+    if fixture_mode == "follow" {
+        std::fs::write(
+            fixture.root.path().join("logs/follow-target.txt"),
+            "fixture",
+        )?;
+    }
     let mut c = Connection::new("SSH");
     c.name = "SSH 本地验收".into();
     c.set("port", fixture.port);
@@ -1349,6 +1640,18 @@ async fn capture_native_and_original_ssh_tools() -> Result<()> {
             proof["mode"] == mode && proof["sessionReady"] == true && proof["osInputUsed"] == false,
             "SSH menu/window fixture did not complete: {proof}"
         );
+        if mode == "follow" {
+            ensure!(
+                proof["frame"] == 2,
+                "Fixture did not type the directory change"
+            );
+            ensure!(
+                follow_peer
+                    .as_ref()
+                    .is_some_and(|peer| peer.lock().unwrap().bracketed),
+                "The app did not apply the prompt style on login"
+            );
+        }
         if let Some(peer) = &monitor_peer {
             ensure!(
                 peer.load(std::sync::atomic::Ordering::SeqCst) >= 3,

@@ -65,6 +65,14 @@ pub enum Command {
         #[serde(skip)]
         control: Option<crate::backup::Control>,
     },
+    CertificateSettings {
+        profile: PathBuf,
+        dns_id: String,
+        domain: String,
+        action: crate::cloud::certificate::renewal::Action,
+        #[serde(skip)]
+        control: Option<crate::backup::Control>,
+    },
     MessageQueue {
         connection: Connection,
         action: crate::mq::Action,
@@ -112,6 +120,12 @@ pub enum Command {
     },
     ExtractResources {
         options: crate::extractor::Options,
+    },
+    ListUsbDisks,
+    WriteUsbDisk {
+        request: crate::tools::usb_writer::Request,
+        #[serde(skip)]
+        control: Option<crate::backup::Control>,
     },
     Music {
         request: tools::music::Request,
@@ -259,6 +273,7 @@ pub enum Command {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Output {
+    UsbDisks(Vec<crate::tools::usb_writer::Disk>),
     GameDungeons(crate::game_dungeons::Snapshot),
     ScreenRecording(crate::screen_recording::Reply),
     ConnectionImport(crate::connections::Output),
@@ -267,6 +282,7 @@ pub enum Output {
     Cloud(crate::cloud::Output),
     CloudBuckets(Vec<String>),
     Certificate(String),
+    CertificateSettings(crate::cloud::certificate::renewal::Output),
     MessageQueue(crate::mq::Output),
     DatabaseAdmin(tomato_core::database_admin::Output),
     TransferPlan(tomato_core::table_transfer::Plan),
@@ -403,6 +419,20 @@ impl CommandHandler for Engine {
                     crate::cloud::certificate::issue(&connection, *request, &control).await?
                 };
                 Ok(Output::Certificate(message))
+            }),
+            Command::CertificateSettings {
+                profile,
+                dns_id,
+                domain,
+                action,
+                control,
+            } => Box::pin(async move {
+                let control = control.unwrap_or_default();
+                let result = crate::cloud::certificate::renewal::manage(
+                    profile, dns_id, domain, action, &control,
+                )
+                .await?;
+                Ok(Output::CertificateSettings(result))
             }),
             Command::CloudBuckets { mut connection } => Box::pin(async move {
                 connection.set("bucket", "");
@@ -594,6 +624,12 @@ fn blocking_command(command: Command) -> Result<Output> {
         }
         Command::ExtractResources { options } => {
             return Ok(Output::Resources(crate::extractor::execute(options)?));
+        }
+        Command::ListUsbDisks => {
+            return Ok(Output::UsbDisks(crate::tools::usb_writer::disks()?));
+        }
+        Command::WriteUsbDisk { request, control } => {
+            crate::tools::usb_writer::write(request, &control.unwrap_or_default())?
         }
         Command::Hosts {
             config_path,

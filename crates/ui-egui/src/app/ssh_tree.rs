@@ -1,4 +1,5 @@
 use super::*;
+use tomato_services::terminal::Status;
 use tomato_services::terminal::ssh::tools::{ManagementAction, Operation, Section};
 mod job;
 #[cfg(test)]
@@ -9,13 +10,62 @@ pub(super) struct Host {
     pub updated: Option<std::time::Instant>,
     pub job: Option<Box<job::Job>>,
     credentials: Option<Connection>,
+    children: Children,
 }
+
+#[derive(Default)]
+enum Children {
+    #[default]
+    Hidden,
+    Connecting(String),
+    Available,
+}
+
+impl Host {
+    pub(super) fn has_children(&self) -> bool {
+        matches!(self.children, Children::Available)
+    }
+
+    pub(super) fn shell_ready(&mut self, tab: &str) -> bool {
+        if matches!(&self.children, Children::Connecting(id) if id == tab) {
+            self.children = Children::Available;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub(super) struct Container {
     pub id: String,
     pub name: String,
     pub running: bool,
 }
 impl TomatoApp {
+    pub(super) fn open_ssh_tree_host(&mut self, connection: Connection) {
+        let id = connection.id.clone();
+        let host = self.ssh_hosts.get(&id);
+        let load_children =
+            self.settings.ssh_service_management_enabled && !host.is_some_and(Host::has_children);
+        if load_children
+            && let Some(Children::Connecting(tab_id)) = host.map(|host| &host.children)
+            && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *tab_id)
+            && let Panel::Terminal { session, .. } = &mut tab.panel
+            && matches!(
+                session.status(),
+                Status::Connecting | Status::Authentication { .. } | Status::Ready
+            )
+        {
+            self.active = Some(tab.id.clone());
+            return;
+        }
+        let next_tab = self.tabs.len();
+        self.open_connection(connection);
+        if load_children && let Some(tab) = self.tabs.get(next_tab) {
+            self.ssh_hosts.entry(id).or_default().children = Children::Connecting(tab.id.clone());
+        }
+    }
+
     pub(super) fn cached_ssh_connection(&self, mut connection: Connection) -> Connection {
         if connection.text("password").is_empty()
             && let Some(cached) = self

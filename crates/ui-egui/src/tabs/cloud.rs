@@ -3,7 +3,10 @@ use tomato_services::{
     backup::Control,
     cloud::{
         Action, Output, Record,
-        certificate::{Request, renewal::Deployment},
+        certificate::{
+            Request,
+            renewal::{DEFAULT_MESSAGE_TEMPLATE, Deployment, Settings, WebhookProvider},
+        },
     },
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,10 +28,12 @@ pub struct State {
     pub followup: Option<Action>,
     pub status: String,
     pub certificate_refresh: bool,
+    pub preserve_certificate_status: bool,
     pub region: String,
     pub record: Option<Record>,
     pub delete: Option<Record>,
     pub certificate: Option<Certificate>,
+    pub settings: Option<CertificateSettings>,
     pub control: Option<Control>,
 }
 pub struct Certificate {
@@ -37,6 +42,7 @@ pub struct Certificate {
     pub auto_deploy: bool,
     pub storage_copy: bool,
     pub deployment: Deployment,
+    pub notification: NotificationDraft,
     pub tos: bool,
     pub selected_storage: String,
     pub buckets: Vec<String>,
@@ -45,6 +51,87 @@ pub struct Certificate {
     pub bucket_error: Option<String>,
     pub issue_error: Option<String>,
 }
+
+pub struct CertificateSettings {
+    pub domain: String,
+    pub loading: bool,
+    pub status: Option<String>,
+    pub can_retry_deployment: bool,
+    pub auto_renew: bool,
+    pub deploy: bool,
+    pub deployment: Deployment,
+    pub notification: NotificationDraft,
+    pub error: Option<String>,
+}
+
+pub struct NotificationDraft {
+    pub enabled: bool,
+    pub provider: Option<WebhookProvider>,
+    pub saved_provider: Option<WebhookProvider>,
+    pub saved_signing_key: bool,
+    pub address: String,
+    pub signing: bool,
+    pub signing_key: String,
+    pub message_template: String,
+}
+
+impl Default for NotificationDraft {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: None,
+            saved_provider: None,
+            saved_signing_key: false,
+            address: String::new(),
+            signing: false,
+            signing_key: String::new(),
+            message_template: DEFAULT_MESSAGE_TEMPLATE.into(),
+        }
+    }
+}
+
+impl CertificateSettings {
+    pub fn new(domain: String) -> Self {
+        Self {
+            domain,
+            loading: true,
+            status: None,
+            can_retry_deployment: false,
+            auto_renew: false,
+            deploy: false,
+            deployment: Deployment {
+                reload_command: "nginx -t && nginx -s reload".into(),
+                ..Default::default()
+            },
+            notification: NotificationDraft::default(),
+            error: None,
+        }
+    }
+
+    pub fn accept(&mut self, settings: Settings) {
+        self.status = Some(settings.status);
+        self.can_retry_deployment = settings.can_retry_deployment;
+        self.auto_renew = settings.auto_renew;
+        self.deploy = settings.deployment.is_some();
+        if let Some(deployment) = settings.deployment {
+            self.deployment = deployment;
+        }
+        self.notification = NotificationDraft {
+            enabled: settings.has_webhook,
+            provider: settings.webhook_provider,
+            saved_provider: settings.webhook_provider,
+            saved_signing_key: settings.has_signing_key,
+            signing: settings.has_signing_key,
+            message_template: if settings.message_template.trim().is_empty() {
+                DEFAULT_MESSAGE_TEMPLATE.into()
+            } else {
+                settings.message_template
+            },
+            ..Default::default()
+        };
+    }
+}
+
 impl State {
     pub fn new() -> Self {
         Self {
@@ -58,10 +145,12 @@ impl State {
             followup: None,
             status: String::new(),
             certificate_refresh: false,
+            preserve_certificate_status: false,
             region: String::new(),
             record: None,
             delete: None,
             certificate: None,
+            settings: None,
             control: None,
         }
     }
@@ -79,7 +168,9 @@ impl State {
         }
     }
     pub fn accept(&mut self, output: Output) {
-        self.status = output.message;
+        if !std::mem::take(&mut self.preserve_certificate_status) {
+            self.status = output.message;
+        }
         let change = matches!(
             self.pending.take(),
             Some(Action::SaveRecord { .. } | Action::DeleteRecord { .. } | Action::SetDdns { .. })
@@ -95,7 +186,7 @@ impl State {
         }
     }
     pub fn certificate(&mut self, domain: &str, zone: &str, email: &str) {
-        if self.certificate.is_some() || self.control.is_some() {
+        if self.certificate.is_some() || self.settings.is_some() || self.control.is_some() {
             return;
         }
         self.certificate = Some(Certificate {
@@ -128,6 +219,7 @@ impl State {
                 reload_command: "nginx -t && nginx -s reload".into(),
                 ..Default::default()
             },
+            notification: NotificationDraft::default(),
             tos: true,
             selected_storage: String::new(),
             buckets: Vec::new(),
@@ -136,6 +228,12 @@ impl State {
             bucket_error: None,
             issue_error: None,
         });
+    }
+
+    pub fn manage_certificate(&mut self, domain: String) {
+        if self.certificate.is_none() && self.settings.is_none() && self.control.is_none() {
+            self.settings = Some(CertificateSettings::new(domain));
+        }
     }
 }
 impl Default for State {

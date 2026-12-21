@@ -79,9 +79,7 @@ impl TomatoApp {
                             || !state.reverse.is_empty()
                     })
             }
-            Panel::Cloud { view, .. } => {
-                view.record.is_some() || view.delete.is_some() || view.certificate.is_some()
-            }
+            Panel::Cloud { view, .. } => view.record.is_some() || view.delete.is_some(),
             Panel::MessageQueue { view, .. } => {
                 view.create || view.confirm.is_some() || view.batch_notice.is_some()
             }

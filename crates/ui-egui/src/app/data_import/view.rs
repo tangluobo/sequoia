@@ -371,28 +371,30 @@ pub(super) fn render(ui: &mut Ui, draft: &mut Draft) -> Option<Action> {
         action = Some(Action::Close)
     }
     if draft.confirming {
-        egui::Window::new("确认导入操作")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0., 0.))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(400.);
-                ui.label(format!(
-                    "将对以下目标执行“{}”：",
-                    draft.options.mode.label()
-                ));
-                for t in draft.targets.iter().filter(|t| t.selected) {
-                    ui.label(format!("{}.{}", t.table.schema, t.table.name));
+        crate::native_dialog::placement::center_window(
+            ui.ctx(),
+            crate::native_dialog::Window::new("确认导入操作"),
+        )
+        .collapsible(false)
+        .resizable(false)
+        .show(ui.ctx(), |ui| {
+            ui.set_width(400.);
+            ui.label(format!(
+                "将对以下目标执行“{}”：",
+                draft.options.mode.label()
+            ));
+            for t in draft.targets.iter().filter(|t| t.selected) {
+                ui.label(format!("{}.{}", t.table.schema, t.table.name));
+            }
+            ui.horizontal(|ui| {
+                if ui.button("开始导入").clicked() {
+                    action = Some(Action::Confirmed)
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("开始导入").clicked() {
-                        action = Some(Action::Confirmed)
-                    }
-                    if ui.button("返回").clicked() {
-                        draft.confirming = false;
-                    }
-                });
+                if ui.button("返回").clicked() {
+                    draft.confirming = false;
+                }
             });
+        });
     }
     action
 }

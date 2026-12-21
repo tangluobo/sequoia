@@ -84,17 +84,20 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State, hosts: &[tomato_core:
     let mut confirm = false;
     let mut cancel_delete = false;
     if let Some(ids) = &state.delete {
-        egui::Window::new("删除端口映射")
-            .id(egui::Id::new("delete-port-mappings"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label(format!("确定删除选中的 {} 条端口映射？", ids.len()));
-                ui.horizontal(|ui| {
-                    confirm = ui.button("确定").clicked();
-                    cancel_delete = ui.button("取消").clicked();
-                });
+        crate::native_dialog::placement::center_window(
+            ctx,
+            crate::native_dialog::Window::new("删除端口映射"),
+        )
+        .id(egui::Id::new("delete-port-mappings"))
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label(format!("确定删除选中的 {} 条端口映射？", ids.len()));
+            ui.horizontal(|ui| {
+                confirm |= ui.button("确定").clicked();
+                cancel_delete |= ui.button("取消").clicked();
             });
+        });
     }
     if confirm && let Some(ids) = state.delete.clone() {
         let mut next = state.mappings.clone();
@@ -114,7 +117,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State, hosts: &[tomato_core:
     let mut reverse = None;
     if let Some(index) = state.reverse.front().copied() {
         let m = &state.mappings[index];
-        egui::Window::new("R 方向启动确认").collapsible(false).resizable(false).show(ctx,|ui|{
+        crate::native_dialog::placement::center_window(ctx, crate::native_dialog::Window::new("R 方向启动确认")).collapsible(false).resizable(false).show(ctx,|ui|{
             ui.label(format!("R 方向会在 SSH 服务器的 {}:{} 上监听，经隧道连接本机 {}:{}。\n如果要在本地访问服务器的服务，请改用 L 方向。\n确认要继续用 R 方向启动吗？",m.remote_host,m.remote_port,m.local_host,m.local_port));
             ui.horizontal(|ui|{if ui.button("否").clicked(){reverse=Some(false);}
  if ui.button("是").clicked(){reverse=Some(true);}});

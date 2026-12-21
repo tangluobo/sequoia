@@ -105,6 +105,12 @@ impl TomatoApp {
         let mut browser_changes = Vec::new();
         let mut browser_catalogs = Vec::new();
         for tab in &mut self.tabs {
+            #[cfg(windows)]
+            if let Panel::Tool(tool) = &mut tab.panel
+                && let Some(state) = &mut tool.window_sync
+            {
+                state.poll();
+            }
             if self.active.as_deref() != Some(tab.id.as_str())
                 && let Panel::Sql { workbench, .. } = &mut tab.panel
                 && let Some(draft) = &mut workbench.designer
@@ -186,7 +192,15 @@ impl TomatoApp {
                         host.updated = pane.updated;
                     }
                 }
-                if session.status() == tomato_services::terminal::Status::Ready
+                let ready = session.status() == tomato_services::terminal::Status::Ready;
+                if ready
+                    && connection.kind() == "SSH"
+                    && let Some(host) = self.ssh_hosts.get_mut(&connection.id)
+                    && host.shell_ready(&tab.id)
+                {
+                    self.collapsed.remove(&connection.id);
+                }
+                if ready
                     && !session.logon_pending()
                     && let Some(command) = view.initial_command.take()
                     && let Err(error) = session.write(&format!("{command}\r"))
@@ -194,6 +208,7 @@ impl TomatoApp {
                     tab.error = Some(error.to_string());
                 }
                 let mut consumed = 0;
+                let mut reported_directory = None;
                 if let Err(error) =
                     view.key_actions
                         .poll(self.runtime.as_ref(), ctx, session, parser.screen())
@@ -228,22 +243,43 @@ impl TomatoApp {
                         view.selection_anchor = None;
                     }
                     for reply in actions.replies {
-                        if let Err(error) = session.write(&reply) {
+                        if let Err(error) = session.reply_to_terminal(reply.as_bytes()) {
                             tab.error = Some(error.to_string());
                         }
                     }
-                    if let Some(path) = actions.directory
-                        && let Some(w) = &mut view.ssh
-                        && w.follow_terminal
-                        && w.standalone.is_none()
-                        && w.visible
-                            .contains(&tomato_services::terminal::ssh::tools::Section::Files)
-                    {
-                        w.enqueue(
-                            tomato_services::terminal::ssh::tools::Section::Files,
-                            tomato_services::terminal::ssh::tools::Operation::List(path),
-                        );
+                    if actions.directory.is_some() {
+                        reported_directory = actions.directory;
                     }
+                }
+                if ready
+                    && connection.kind() == "SSH"
+                    && view
+                        .ssh
+                        .as_ref()
+                        .is_some_and(|workspace| workspace.standalone.is_none())
+                    && !session.logon_pending()
+                    && !view.key_actions.running()
+                    && let Some(prompt) = view.bash_startup.observe(
+                        parser.screen(),
+                        connection.text("username"),
+                        consumed > 0,
+                    )
+                    && let Err(error) = session
+                        .initialize_bash(crate::tabs::ssh::bash_startup(parser.screen(), prompt))
+                {
+                    tab.error = Some(error.to_string());
+                }
+                if consumed > 0
+                    && ready
+                    && connection.kind() == "SSH"
+                    && let Some(workspace) = &mut view.ssh
+                {
+                    workspace.observe_terminal_directory(
+                        reported_directory,
+                        parser,
+                        connection.text("username"),
+                        ctx,
+                    );
                 }
                 if consumed >= 64 * 1024 {
                     ctx.request_repaint();
@@ -506,6 +542,32 @@ impl TomatoApp {
                 }
                 continue;
             }
+            if matches!(pending.purpose, Purpose::Certificate) {
+                if let Panel::Cloud { view, .. } = &mut tab.panel {
+                    view.control = None;
+                    certificates_changed = true;
+                    match completed.result {
+                        Ok(Output::Certificate(message)) => {
+                            if let Some(dialog) = view.certificate.take()
+                                && dialog.storage_copy
+                            {
+                                certificate_stores.push(dialog.selected_storage);
+                            }
+                            view.status = message;
+                            view.preserve_certificate_status = true;
+                        }
+                        result => {
+                            if let Some(dialog) = &mut view.certificate {
+                                dialog.issue_error = Some(match result {
+                                    Err(error) => format!("申请证书失败：{error:#}"),
+                                    Ok(_) => "申请证书未返回处理结果".into(),
+                                });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if let Purpose::Markdown(revision) = pending.purpose {
                 if let Panel::Editor { markdown, .. } = &mut tab.panel {
                     markdown.pending = false;
@@ -669,13 +731,12 @@ impl TomatoApp {
                 Err(error) => {
                     let connection_failure =
                         error.downcast_ref::<tomato_services::database::ConnectionFailure>();
-                    if matches!(pending.purpose, Purpose::Certificate)
+                    if matches!(pending.purpose, Purpose::CertificateSettings)
                         && let Panel::Cloud { view, .. } = &mut tab.panel
                     {
                         view.control = None;
-                        certificates_changed = true;
-                        if let Some(dialog) = &mut view.certificate {
-                            dialog.issue_error = Some(format!("申请证书失败：{error:#}"));
+                        if let Some(dialog) = &mut view.settings {
+                            dialog.error = Some(format!("{error:#}"));
                             continue;
                         }
                     }
@@ -1257,16 +1318,22 @@ impl TomatoApp {
                             }
                             view.accept(value)
                         }
-                        (Output::Certificate(value), Panel::Cloud { view, .. }, _) => {
-                            if let Some(dialog) = &view.certificate
-                                && dialog.storage_copy
-                            {
-                                certificate_stores.push(dialog.selected_storage.clone());
-                            }
-                            view.status = value;
-                            view.certificate = None;
+                        (Output::CertificateSettings(value), Panel::Cloud { view, .. }, _) => {
+                            use tomato_services::cloud::certificate::renewal::Output as SettingsOutput;
                             view.control = None;
-                            certificates_changed = true;
+                            match value {
+                                SettingsOutput::Settings(value) => {
+                                    if let Some(dialog) = &mut view.settings {
+                                        dialog.accept(value);
+                                    }
+                                }
+                                SettingsOutput::Updated(message) => {
+                                    view.status = message;
+                                    view.preserve_certificate_status = true;
+                                    view.settings = None;
+                                    certificates_changed = true;
+                                }
+                            }
                         }
                         (Output::Trae(value), Panel::Tool(tool), _) => {
                             tool.trae
@@ -1288,6 +1355,11 @@ impl TomatoApp {
                             tool.converter
                                 .get_or_insert_with(Default::default)
                                 .accept(report);
+                        }
+                        (Output::UsbDisks(disks), Panel::Tool(tool), _) => {
+                            tool.usb_writer
+                                .get_or_insert_with(Default::default)
+                                .accept(disks);
                         }
                         (Output::Text(value), Panel::Tool(tool), _) => tool.set_output(value),
                         (Output::RedisData(value), Panel::Redis { view, .. }, _) => {
@@ -1554,7 +1626,9 @@ impl TomatoApp {
             self.remote_open(connection, false);
             return;
         }
-        self.collapsed.remove(&connection.id);
+        if connection.kind() != "SSH" {
+            self.collapsed.remove(&connection.id);
+        }
         if connection.kind() == "POSTGRESQL" {
             self.open_pg_host(connection, false);
             return;
@@ -1663,6 +1737,7 @@ impl TomatoApp {
             self.prepare_downloader(&mut state);
             self.prepare_game_dungeons(&mut state);
             self.prepare_screen_recording(&mut state);
+            self.restore_auto_keys(&mut state);
             let history_path = state.history_path.clone();
             self.tabs.push(Tab {
                 id: id.clone(),
@@ -1756,6 +1831,7 @@ impl TomatoApp {
         purpose = match command {
             Command::ConvertTool { .. } => Purpose::ToolConversion,
             Command::Certificate { .. } => Purpose::Certificate,
+            Command::CertificateSettings { .. } => Purpose::CertificateSettings,
             Command::CloudBuckets { .. } => Purpose::CertificateBuckets,
             Command::Database {
                 action: tomato_core::workbench::DatabaseAction::Apply { .. },
@@ -1766,7 +1842,8 @@ impl TomatoApp {
         if let Command::Certificate {
             renewal: Some((profile, _)),
             ..
-        } = &mut command
+        }
+        | Command::CertificateSettings { profile, .. } = &mut command
             && let Some(path) = self.repository.location()
         {
             *profile = path.to_owned();
@@ -1896,7 +1973,8 @@ impl TomatoApp {
             // request. Scope changes already clear the old catalog and request.
             purpose = Purpose::SqlCompletion(workbench.completion.generation);
         }
-        let quiet = completion_quiet || matches!(purpose, Purpose::DesignSql(_));
+        let quiet =
+            completion_quiet || matches!(purpose, Purpose::DesignSql(_) | Purpose::Certificate);
         let hosts_command = matches!(&command, Command::Hosts { .. });
         let recording_command = matches!(&command, Command::ScreenRecording { .. });
         let saving_document = matches!(purpose, Purpose::Save(_));
@@ -1920,6 +1998,7 @@ impl TomatoApp {
                                     | Purpose::ObjectMutation(_)
                                     | Purpose::AiSql(_)
                                     | Purpose::QuerySave { .. }
+                                    | Purpose::Certificate
                                     | Purpose::CertificateBuckets
                                     | Purpose::DesignSql(_)
                                     | Purpose::ObjectFields(_)
@@ -1980,6 +2059,15 @@ impl TomatoApp {
                     dialog.issue_error = Some(format!("证书申请未提交：{error}"));
                     return;
                 }
+                if matches!(purpose, Purpose::CertificateSettings)
+                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+                    && let Panel::Cloud { view, .. } = &mut tab.panel
+                    && let Some(dialog) = &mut view.settings
+                {
+                    view.control = None;
+                    dialog.error = Some(format!("证书设置操作未提交：{error}"));
+                    return;
+                }
                 if hosts_command
                     && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
                     && let Panel::Tool(tool) = &mut tab.panel
@@ -2021,6 +2109,30 @@ impl TomatoApp {
     }
     pub(super) fn handle_intent(&mut self, id: &str, intent: Intent) {
         match intent {
+            Intent::EditWindowSyncConnection(draft) => self.edit_connection(draft),
+            Intent::SaveWindowAutomation(draft) => self.save_window_automation(id, draft),
+            Intent::RememberWindowAutomation => self.remember_auto_keys(Some(id)),
+            Intent::OpenWindowAutomation(connection_id) => {
+                if let Some(connection) = self
+                    .store
+                    .connections
+                    .iter()
+                    .find(|c| {
+                        c.id == connection_id
+                            && c.text("toolType") == tomato_core::catalog::AUTO_KEYS.0
+                    })
+                    .cloned()
+                {
+                    self.open_connection(connection);
+                }
+            }
+            Intent::DeleteWindowAutomation(connection_id) => {
+                if self.store.connections.iter().any(|c| {
+                    c.id == connection_id && c.text("toolType") == tomato_core::catalog::AUTO_KEYS.0
+                }) {
+                    self.confirmation = Some(Confirmation::Delete(vec![connection_id]));
+                }
+            }
             Intent::ImportData => self.open_table_data_import(id),
             Intent::ExportData(result) => self.open_data_export(id, result),
             Intent::Objects(action) => self.object_action(id, action),
@@ -2250,6 +2362,7 @@ impl TomatoApp {
         if !self.flush_server_config(id) {
             return;
         }
+        self.remember_auto_keys(Some(id));
         if disconnect
             && let Some(tab) = self.tabs.iter().find(|tab| tab.id == id)
             && let Panel::Sql { connection, .. } = &tab.panel

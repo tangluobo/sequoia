@@ -7,7 +7,7 @@ pub(crate) fn render(ui: &mut Ui, workspace: &mut Workspace) {
     if let Some(editor) = &mut workspace.editor {
         let mut open = true;
         let mut save = false;
-        egui::Window::new(format!("编辑 - {}", editor.path))
+        crate::native_dialog::Window::new(format!("编辑 - {}", editor.path))
             .id(ui.make_persistent_id("sftp-editor"))
             .default_size([750., 500.])
             .open(&mut open)
@@ -53,7 +53,7 @@ pub(crate) fn render(ui: &mut Ui, workspace: &mut Workspace) {
     }
     if let Some(text) = &workspace.output {
         let mut open = true;
-        egui::Window::new("执行结果")
+        crate::native_dialog::Window::new("执行结果")
             .id(ui.make_persistent_id("ssh-output"))
             .default_size([800., 500.])
             .open(&mut open)

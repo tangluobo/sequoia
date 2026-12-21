@@ -21,6 +21,7 @@ pub(super) fn install(ctx: &Context) -> bool {
             | "storage_form"
             | "ports"
             | "monitor"
+            | "follow"
     ) || std::env::var_os("TOMATO_UI_CAPTURE").is_none()
     {
         return false;
@@ -55,6 +56,22 @@ impl egui::plugin::Plugin for Input {
             .events
             .retain(|event| matches!(event, Event::Screenshot { .. }));
         input.focused = true;
+        if self.mode == "follow" {
+            if self.frame == 1 {
+                input.events.extend([
+                    Event::Text("cd /logs".into()),
+                    Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    },
+                ]);
+                self.frame = 2;
+            }
+            return;
+        }
         if matches!(self.mode.as_str(), "ports" | "monitor") {
             return;
         }
@@ -130,6 +147,13 @@ impl egui::plugin::Plugin for Input {
                 }
             })
             .collect();
+        if self.mode == "follow"
+            && self.frame == 0
+            && texts.iter().any(|(text, _, _)| *text == "配置.json")
+        {
+            self.frame = 1;
+            ctx.request_repaint();
+        }
         let target = if self.mode == "copy" {
             "复制会话"
         } else if self.mode == "session" {
@@ -147,6 +171,7 @@ impl egui::plugin::Plugin for Input {
         }
         let expected: &[&str] = match self.mode.as_str() {
             "monitor" => &["系统监控", "每1秒更新"],
+            "follow" => &["跟随终端", "/logs", "follow-target.txt"],
             "ports" => &["端口监听", "协议:", "TCP", "UDP", "sshd"],
             "session" => &["回滚行数:", "默认文件视图:", "确定", "取消"],
             "global" => &["字体名称", "字体大小", "回滚行数", "应用并保存"],

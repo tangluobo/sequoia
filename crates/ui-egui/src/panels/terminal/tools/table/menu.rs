@@ -3,6 +3,7 @@ pub(super) fn show(
     ui: &mut Ui,
     section: Section,
     rows: &[Vec<String>],
+    clicked: usize,
     selected: &std::collections::BTreeSet<usize>,
     busy: bool,
     local_stop: Option<&dyn Fn(usize) -> bool>,
@@ -28,7 +29,7 @@ pub(super) fn show(
             "查看日志",
             "查看实时日志",
             "进入终端",
-            "属性",
+            "查看属性",
             "复制容器ID",
             "刷新",
         ],
@@ -47,25 +48,31 @@ pub(super) fn show(
         {
             crate::compact_menu::separator(ui);
         }
-        let enabled = !busy
-            && if label == "刷新" {
-                true
-            } else if let Some(stoppable) = local_stop
-                && label == "停止"
-            {
-                selected.iter().copied().any(stoppable)
-            } else if section == Section::Docker {
-                match label {
-                    "启动" => stopped,
-                    "停止" => running,
-                    "删除" => count > 0 && !running,
-                    "查看日志" | "查看实时日志" | "属性" => count == 1,
-                    "进入终端" => count == 1 && running,
-                    _ => count > 0,
+        let enabled = if section == Section::Docker && label == "查看属性" {
+            rows.get(clicked)
+                .and_then(|row| row.first())
+                .is_some_and(|id| !id.is_empty())
+        } else {
+            !busy
+                && if label == "刷新" {
+                    true
+                } else if let Some(stoppable) = local_stop
+                    && label == "停止"
+                {
+                    selected.iter().copied().any(stoppable)
+                } else if section == Section::Docker {
+                    match label {
+                        "启动" => stopped,
+                        "停止" => running,
+                        "删除" => count > 0 && !running,
+                        "查看日志" | "查看实时日志" => count == 1,
+                        "进入终端" => count == 1 && running,
+                        _ => count > 0,
+                    }
+                } else {
+                    count > 0
                 }
-            } else {
-                count > 0
-            };
+        };
         let display = if section == Section::Docker
             && count > 1
             && matches!(
@@ -107,7 +114,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                action = show(ui, Section::Docker, rows, selected, false, None);
+                action = show(ui, Section::Docker, rows, 0, selected, false, None);
             },
         );
         out.textures_delta.clear();
@@ -164,6 +171,7 @@ mod tests {
         let rows = vec![row("Up 2 hours"), row("Exited (0)")];
         let selected = [0, 1].into_iter().collect();
         assert_eq!(click(&ctx, &rows, &selected, "查看日志"), None);
+        assert_eq!(click(&ctx, &rows, &selected, "查看属性"), Some("查看属性"));
         assert_eq!(click(&ctx, &rows, &selected, "删除(2个)"), None);
         assert_eq!(click(&ctx, &rows, &selected, "启动(2个)"), Some("启动"));
     }

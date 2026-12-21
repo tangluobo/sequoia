@@ -9,22 +9,29 @@ mod status_bar;
 pub(crate) mod tools;
 mod viewport;
 use super::*;
+use egui::emath::GuiRounding as _;
 use input::terminal_key;
 use tomato_services::terminal::Status;
 
 fn split_tools(ui: &Ui, terminal: &mut egui::Rect, ratio: &mut f32) -> egui::Rect {
-    let divider = terminal.left() + terminal.width() * *ratio;
-    let right = (divider + 3.).min(terminal.right());
+    let scale = ui.pixels_per_point();
+    let divider = (terminal.left() + terminal.width() * *ratio).round_to_pixels(scale);
+    let right = (divider + scale.recip()).min(terminal.right());
     let panel = egui::Rect::from_min_max(egui::pos2(right, terminal.top()), terminal.max);
     let separator = egui::Rect::from_min_max(
         egui::pos2(divider, terminal.top()),
         egui::pos2(right, terminal.bottom()),
     );
-    let response = ui.interact(
-        separator,
-        ui.make_persistent_id("ssh-split"),
-        egui::Sense::drag(),
-    );
+    // Keep the drag target wider than the line without adding space to the layout.
+    let mut grab = separator;
+    grab.max.x = (divider + 3.).min(terminal.right());
+    let response = ui
+        .interact(
+            grab,
+            ui.make_persistent_id("ssh-split"),
+            egui::Sense::drag(),
+        )
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
     ui.painter()
         .rect_filled(separator, 0, Color32::from_gray(229));
     if response.dragged()
@@ -319,13 +326,19 @@ pub(super) fn render(
     let bar = egui::Rect::from_min_max(egui::pos2(bounds.left(), terminal.bottom()), bounds.max);
     if !standalone {
         let tool_status = view.ssh.as_deref().map(tools::sidebar_status);
+        let environment_error = session
+            .environment_failed()
+            .then_some("SSH 环境变量未全部设置");
         status_bar::render(
             ui,
             bar,
             connection,
             &status,
             transfer.upload(),
-            (tab.error.as_deref(), tool_status.as_deref()),
+            (
+                tab.error.as_deref().or(environment_error),
+                tool_status.as_deref(),
+            ),
             if view.ssh.is_some() {
                 tools::TOOLBAR_WIDTH
             } else if connection.kind() == "LOCAL_TERMINAL" {
@@ -376,7 +389,6 @@ pub(super) fn render(
                             if let Err(error) = session.write(&pasted) {
                                 tab.error = Some(error.to_string());
                             } else {
-                                view.clear_selection();
                                 parser.set_scrollback(0);
                                 view.paused_output = false;
                             }
@@ -467,16 +479,22 @@ pub(super) fn render(
         let control_copy = input::has_control_key(&events, egui::Key::C);
         let control_paste = input::has_control_key(&events, egui::Key::V);
         let windows_local = cfg!(windows) && connection.kind() == "LOCAL_TERMINAL";
+        let profile = view
+            .ssh_options
+            .as_ref()
+            .map(|options| options.terminal_type);
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
-            if view.composition.is_empty()
-                && let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } = &event
+            if !input::accept_terminal_input(&mut view.composition, &event, events.peek()) {
+                continue;
+            }
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = &event
                 && let Some(options) = view.ssh_options.as_deref()
                 && let Some(mapping) = input::manual_mapping(Some(options), *key, *modifiers)
                 && mapping.kind != tomato_core::ssh_terminal::keymap::Kind::Send
@@ -497,27 +515,25 @@ pub(super) fn render(
                 }
                 continue;
             }
-            if view.composition.is_empty()
-                && let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = &event
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = &event
                 && let Some(data) = input::mapped_key(view.ssh_options.as_deref(), *key, *modifiers)
             {
                 send_input(ui.ctx(), session, parser, view, &mut tab.error, &data);
                 continue;
             }
-            if view.composition.is_empty()
-                && let egui::Event::Key {
-                    key,
-                    physical_key,
-                    pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } = &event
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = &event
                 && let Some(action) = input::imported_action(
                     view.ssh_options.as_deref(),
                     *key,
@@ -609,7 +625,6 @@ pub(super) fn render(
                         .repeat(before_chars.min(1024)),
                     "\u{1b}[3~".repeat(after_chars.min(1024))
                 )),
-                egui::Event::Key { .. } if !view.composition.is_empty() => None,
                 egui::Event::Copy if control_copy => None,
                 egui::Event::Copy => {
                     ui.ctx().copy_text(selection::copy(parser.screen(), view));
@@ -618,7 +633,6 @@ pub(super) fn render(
                 egui::Event::Cut => Some("\u{18}".into()),
                 egui::Event::Paste(_) if control_paste => None,
                 egui::Event::Paste(text) => {
-                    view.clear_selection();
                     // RequestPaste delivers text on a later frame. The held modifiers may differ.
                     match input::prepare_paste(view, text, parser.screen().bracketed_paste()) {
                         Ok(text) => text,
@@ -677,6 +691,22 @@ pub(super) fn render(
                     ..
                 } if connection.kind() == "TN3270" && modifiers.shift => Some("\x1b[Z".into()),
                 egui::Event::Key {
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !cfg!(target_os = "macos")
+                    && input::is_xterm(profile)
+                    && modifiers.alt
+                    && !modifiers.ctrl
+                    && !modifiers.mac_cmd
+                    && matches!(events.peek(), Some(egui::Event::Text(_))) =>
+                {
+                    match events.next() {
+                        Some(egui::Event::Text(text)) => Some(format!("\x1b{text}")),
+                        _ => None,
+                    }
+                }
+                egui::Event::Key {
                     key,
                     pressed: true,
                     modifiers,
@@ -685,9 +715,7 @@ pub(super) fn render(
                     key,
                     modifiers,
                     parser.screen().application_cursor(),
-                    view.ssh_options
-                        .as_ref()
-                        .map(|options| options.terminal_type),
+                    profile,
                 ),
                 _ => None,
             };
@@ -726,7 +754,7 @@ pub(super) fn render(
         view.focused_once = false;
         let first_prompt = view.answers.is_empty();
         view.answers.resize(prompts.len(), String::new());
-        egui::Window::new(title)
+        crate::native_dialog::Window::new(title)
             .id(egui::Id::new(("ssh-auth", &tab.id)))
             .collapsible(false)
             .resizable(false)

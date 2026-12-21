@@ -221,7 +221,12 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     editor::picker(ui.ctx(), state);
     context_actions::dialog(ui.ctx(), state);
     if state.confirm_delete {
-        egui::Modal::new(egui::Id::new(("delete-rows", &tab.id))).show(ui.ctx(), |ui| {
+        let dialog = crate::native_dialog::placement::center_modal(
+            ui.ctx(),
+            egui::Id::new(("delete-rows", &tab.id)),
+            "删除行",
+        )
+        .show(ui.ctx(), |ui| {
             if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 state.confirm_delete = false;
                 return;
@@ -277,23 +282,29 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
                 }
             });
         });
+        if dialog.cancel_requested() {
+            state.confirm_delete = false;
+        }
     }
     if state.pending_page.is_some() && !tab.busy {
         if state.dirty() {
-            egui::Window::new("未保存修改")
-                .id(egui::Id::new(("discard-rows", &tab.id)))
-                .collapsible(false)
-                .resizable(false)
-                .show(ui.ctx(), |ui| {
-                    ui.label("当前表有未保存修改，是否放弃并重新加载？");
-                    if ui.button("放弃修改").clicked() {
-                        state.clear_changes();
-                    }
-                    if ui.button("取消").clicked() {
-                        state.pending_page = None;
-                        state.search = state.query.search.clone();
-                    }
-                });
+            crate::native_dialog::placement::center_window(
+                ui.ctx(),
+                crate::native_dialog::Window::new("未保存修改"),
+            )
+            .id(egui::Id::new(("discard-rows", &tab.id)))
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label("当前表有未保存修改，是否放弃并重新加载？");
+                if ui.button("放弃修改").clicked() {
+                    state.clear_changes();
+                }
+                if ui.button("取消").clicked() {
+                    state.pending_page = None;
+                    state.search = state.query.search.clone();
+                }
+            });
         } else if let Some(request) = state.pending_page.take() {
             intent = Some(command(connection, DatabaseAction::Page { request }));
         }

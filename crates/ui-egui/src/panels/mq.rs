@@ -360,7 +360,7 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
         let mut open = true;
         let mut create = false;
         let mut cancel = false;
-        egui::Window::new("创建主题")
+        crate::native_dialog::Window::new("创建主题")
             .default_pos(ui.ctx().content_rect().center() - egui::vec2(230., 110.))
             .open(&mut open)
             .collapsible(false)
@@ -387,8 +387,8 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
                             }
                         });
                     ui.horizontal(|ui| {
-                        create = button(ui, "确定", true).clicked();
-                        cancel = button(ui, "取消", false).clicked();
+                        create |= button(ui, "确定", true).clicked();
+                        cancel |= button(ui, "取消", false).clicked();
                     });
                 });
             });
@@ -407,14 +407,16 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
         let mut apply = false;
         let mut cancel = false;
         let mut open = true;
-        egui::Window::new(if matches!(confirm, Action::DeleteGroups { .. }) {
-            "确认批量删除"
-        } else {
-            "确认操作"
-        })
+        crate::native_dialog::placement::center_window(
+            ui.ctx(),
+            crate::native_dialog::Window::new(if matches!(confirm, Action::DeleteGroups { .. }) {
+                "确认批量删除"
+            } else {
+                "确认操作"
+            }),
+        )
         .id(egui::Id::new("mq-confirm"))
         .open(&mut open)
-        .default_pos(ui.ctx().content_rect().center() - egui::vec2(180., 70.))
         .collapsible(false)
         .resizable(false)
         .show(ui.ctx(), |ui| {
@@ -442,10 +444,10 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
                 _ => {}
             }
             ui.horizontal(|ui| {
-                apply = ui
+                apply |= ui
                     .add_enabled(!tab.busy, egui::Button::new("确定"))
                     .clicked();
-                cancel = ui.button("取消").clicked();
+                cancel |= ui.button("取消").clicked();
             });
             cancel |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             apply |= !tab.busy
@@ -460,7 +462,7 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
     if let Some((title, message)) = &view.batch_notice {
         let mut close = false;
         let mut open = true;
-        egui::Window::new(title)
+        crate::native_dialog::Window::new(title)
             .id(egui::Id::new("mq-batch-result"))
             .open(&mut open)
             .collapsible(false)
@@ -471,7 +473,7 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
                     .show(ui, |ui| {
                         ui.label(message);
                     });
-                close = ui.button("确定").clicked();
+                close |= ui.button("确定").clicked();
                 close |= ui.input_mut(|i| {
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                         || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
@@ -482,7 +484,7 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
         }
     }
     if view.detail_dialog {
-        egui::Window::new("详情")
+        crate::native_dialog::Window::new("详情")
             .open(&mut view.detail_dialog)
             .default_size([640., 480.])
             .show(ui.ctx(), |ui| {

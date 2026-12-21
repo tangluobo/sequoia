@@ -124,11 +124,26 @@ impl Terminal {
     pub fn logon_pending(&self) -> bool {
         matches!(&self.backend, Backend::Ssh(terminal) if terminal.logon_pending())
     }
+    pub fn environment_failed(&self) -> bool {
+        matches!(&self.backend, Backend::Ssh(terminal) if terminal.environment_failed())
+    }
     pub fn cancel_logon(&self) -> Result<()> {
         if let Backend::Ssh(terminal) = &self.backend {
             terminal.cancel_logon()?;
         }
         Ok(())
+    }
+    pub fn initialize_bash(&self, startup: tomato_core::ssh_terminal::BashStartup) -> Result<()> {
+        if let Backend::Ssh(terminal) = &self.backend {
+            terminal.initialize_bash(startup)?;
+        }
+        Ok(())
+    }
+    pub fn reply_to_terminal(&self, bytes: &[u8]) -> Result<()> {
+        match &self.backend {
+            Backend::Ssh(terminal) => terminal.reply_to_terminal(bytes),
+            _ => self.write_bytes(bytes),
+        }
     }
     pub fn write_bytes(&self, bytes: &[u8]) -> Result<()> {
         match &self.backend {

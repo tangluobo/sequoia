@@ -774,7 +774,14 @@ impl State {
                     self.ime_rect_px = None;
                 }
             }
-            winit::event::Ime::Disabled => {}
+            winit::event::Ime::Disabled => {
+                if self.old_ime_purpose == egui::IMEPurpose::Terminal {
+                    self.egui_input.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+                        text: String::new(),
+                        active_range_chars: None,
+                    }));
+                }
+            }
             winit::event::Ime::Preedit(text, active_range_bytes) => {
                 let active_range_chars = match *active_range_bytes {
                     Some((start_bytes, end_bytes)) => {
