@@ -208,6 +208,7 @@ impl TomatoApp {
                     tab.error = Some(error.to_string());
                 }
                 let mut consumed = 0;
+                let mut new_stream_output = false;
                 let mut reported_directory = None;
                 if let Err(error) =
                     view.key_actions
@@ -216,14 +217,28 @@ impl TomatoApp {
                     tab.error = Some(error.to_string());
                 }
                 while consumed < 64 * 1024
-                    && let Some(data) = session.try_read()
+                    && let Some(output) = session.try_read_output()
                 {
-                    consumed += data.len();
-                    if let Err(error) = view.key_actions.observe(&data) {
-                        tab.error = Some(error.to_string());
-                    }
                     let visible = parser.screen().visible_row_id();
-                    let actions = view.control.process(&data, parser);
+                    let actions = match output {
+                        tomato_services::terminal::Output::Stream(data) => {
+                            consumed += data.len();
+                            new_stream_output = true;
+                            if let Err(error) = view.key_actions.observe(&data) {
+                                tab.error = Some(error.to_string());
+                            }
+                            view.control.process(&data, parser)
+                        }
+                        tomato_services::terminal::Output::Diagnostic(data) => {
+                            consumed += data.len();
+                            crate::tabs::terminal::diagnostics::display(
+                                parser,
+                                connection.text("username"),
+                                &data,
+                            );
+                            Default::default()
+                        }
+                    };
                     view.graphics.receive(&self.context, parser);
                     if view.alternate != parser.screen().alternate_screen() {
                         view.alternate = parser.screen().alternate_screen();
@@ -262,14 +277,14 @@ impl TomatoApp {
                     && let Some(prompt) = view.bash_startup.observe(
                         parser.screen(),
                         connection.text("username"),
-                        consumed > 0,
+                        new_stream_output,
                     )
                     && let Err(error) = session
                         .initialize_bash(crate::tabs::ssh::bash_startup(parser.screen(), prompt))
                 {
                     tab.error = Some(error.to_string());
                 }
-                if consumed > 0
+                if new_stream_output
                     && ready
                     && connection.kind() == "SSH"
                     && let Some(workspace) = &mut view.ssh
@@ -2145,6 +2160,7 @@ impl TomatoApp {
             Intent::SqlDatabase(name) => self.choose_sql_database(id, &name),
             Intent::AiSql { selected_prompt } => self.request_ai_sql(id, selected_prompt),
             Intent::AiSqlSettings => self.open_ai_settings(None),
+            Intent::SshAi => self.toggle_ssh_assistant(id),
             Intent::SshInspect { connection, id } => self.open_container_inspector(connection, id),
             Intent::SshCommand {
                 connection,
@@ -2354,6 +2370,15 @@ impl TomatoApp {
     pub(super) fn close(&mut self, id: &str) {
         self.close_tab(id, true);
     }
+    pub(super) fn request_tab_close(&mut self, id: String) {
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
+            if tab.dirty() {
+                self.confirmation = Some(Confirmation::Close(id));
+            } else {
+                self.close(&id);
+            }
+        }
+    }
     pub(super) fn close_tab(&mut self, id: &str, disconnect: bool) {
         if !self.close_file_children(id) {
             return;
@@ -2456,7 +2481,7 @@ impl TomatoApp {
                 let visible = |tab: &&Tab| match self.section {
                     1 => tab.source_id.starts_with("tool:"),
                     2 => tab.source_id.starts_with("server:"),
-                    _ => tab.workspace_visible(),
+                    _ => self.tab_filters.shows(tab),
                 };
                 self.tabs[..index]
                     .iter()
@@ -2474,6 +2499,7 @@ impl TomatoApp {
         }
         self.close_session_dialog(id);
         self.tabs.retain(|tab| tab.id != id);
+        self.ssh_tile_order.retain(|tile| tile != id);
         let live = &self.tabs;
         self.sql_hosts.retain(|key, host| {
             host.pg.is_some()

@@ -529,6 +529,8 @@ impl server::Handler for Handler {
             "abc123|alpine:3|web|Up 2 hours|0.0.0.0:8080->80/tcp|2026-10-15\n"
         } else if command.contains("ss -lnpH") {
             "tcp LISTEN 0 4096 [::]:22 [::]:* users:((\"sshd\",pid=42,fd=3))\nudp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:((\"dns\",pid=91,fd=3))\n__TOMATO_FIREWALL__\nports: 22/tcp\n"
+        } else if command == "ls -lah /var/log" {
+            "fixture directory listing\n"
         } else {
             "fixture command completed\n"
         };
@@ -1127,6 +1129,23 @@ async fn management_channels_share_authentication_without_stealing_shell_output(
     .await?;
     Ok(())
 }
+#[tokio::test]
+async fn direct_diagnostic_executes_separately_and_displays_output_in_the_terminal() -> Result<()> {
+    use tomato_services::terminal::command_line::Diagnostic;
+
+    let fixture = Fixture::start(Mode::Shell).await?;
+    let mut terminal = fixture.terminal("SSH").await?;
+    let diagnostic =
+        Diagnostic::from_command("ls -lah /var/log").context("read-only diagnostic")?;
+    terminal.run_diagnostic(diagnostic)?;
+    let output = wait_output(&mut terminal, "fixture directory listing", false).await?;
+    assert!(output.contains("\r\nls -lah /var/log\r\nfixture directory listing\r\n"));
+    assert!(!output.contains("[SSH AI]"));
+    terminal.write("shell still usable\r")?;
+    wait_output(&mut terminal, "shell still usable", false).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn native_sftp_lists_edits_uploads_downloads_renames_and_removes_without_shell() -> Result<()>
 {

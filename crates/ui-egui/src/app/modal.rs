@@ -4,18 +4,21 @@ use super::*;
 impl TomatoApp {
     pub(super) fn root_modal_open(&self) -> bool {
         self.instance_properties.is_some()
+            || self.dialog.is_some()
+            || self.confirmation.is_some()
+            || self.error.is_some()
             || self.markdown_print.is_some()
             || self.markdown_html.as_ref().is_some_and(markdown_html::State::modal)
             ||self.credential.is_some()
             ||self.ssh_hosts.values().any(|h|h.job.as_ref().is_some_and(|j|j.auth.is_some()))
-            || self.import_dialog.is_some()
-            || self.import_reader.is_some()
-            || self.export_dialog.is_some()
+            || self.import_dialog.as_ref().is_some_and(import::Dialog::notice_open)
+            || self.export_dialog.as_ref().is_some_and(export::Dialog::notice_open)
             || self.ai_dialog.is_some()
-            || self.backup_dialog.is_some()
-            || self.data_export.is_some()
-            || self.data_import.is_some()
-            || self.table_transfer.is_some()
+            || self.provider_dialog.is_some()
+            || self.backup_dialog.as_ref().is_some_and(backup_ui::Draft::modal_open)
+            || self.data_export.as_ref().is_some_and(data_export::Draft::scope_confirmation_open)
+            || self.data_import.as_ref().is_some_and(data_import::Draft::confirmation_open)
+            || self.table_paste_notice.is_some()
             || self.database_admin.is_some()
             || self.session_config.is_some()
             || self.table_config.is_some()
@@ -51,7 +54,7 @@ impl TomatoApp {
             })
     }
 
-    fn visible_panel_modal_open(&self) -> bool {
+    pub(super) fn visible_panel_modal_open(&self) -> bool {
         if self.section > 2 {
             return false;
         }

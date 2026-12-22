@@ -103,6 +103,13 @@ pub enum Command {
     AiSql {
         request: Box<crate::ai_sql::Request>,
     },
+    ListAiModels {
+        settings: Box<tomato_core::ai_sql::settings::Settings>,
+    },
+    SuggestSshCommand {
+        settings: Box<tomato_core::ai_sql::settings::Settings>,
+        prompt: String,
+    },
     BackupDatabase {
         connection: Connection,
         root: PathBuf,
@@ -289,6 +296,7 @@ pub enum Output {
     TransferReport(tomato_core::table_transfer::Report),
     BackupObjects(Vec<tomato_core::backup::Selection>),
     AiSql(String),
+    AiModels(Vec<String>),
     BackupDatabase(tomato_core::backup::Report),
     BackupFiles(tomato_core::backup::FileOutput),
     NamedQueries(tomato_core::queries::Output),
@@ -481,6 +489,16 @@ impl CommandHandler for Engine {
             Command::AiSql { request } => {
                 Box::pin(async move { Ok(Output::AiSql(crate::ai_sql::generate(*request).await?)) })
             }
+            Command::ListAiModels { settings } => Box::pin(async move {
+                Ok(Output::AiModels(
+                    crate::ai_sql::catalog::list(*settings).await?,
+                ))
+            }),
+            Command::SuggestSshCommand { settings, prompt } => Box::pin(async move {
+                Ok(Output::Text(
+                    crate::terminal::command_line::suggest(*settings, prompt).await?,
+                ))
+            }),
             Command::Trae { path, action } => {
                 Box::pin(async move { Ok(Output::Trae(crate::trae::execute(path, action).await?)) })
             }

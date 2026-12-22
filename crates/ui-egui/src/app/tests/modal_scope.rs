@@ -2,6 +2,34 @@ use super::*;
 use native_bridge::Bridge;
 
 #[test]
+fn import_and_export_windows_leave_the_workspace_open_until_a_confirmation() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = app(directory.path())?;
+    let bridge = Bridge::new(&app.context);
+    app.store.connections.push(Connection::new("SQLITE"));
+    let plan = tomato_core::config::ImportPlan::parse(
+        r#"[{"id":"new","name":"isolated test","type":"SQLITE"}]"#,
+        &app.store,
+    )?;
+    app.import_dialog = Some(crate::app::import::Dialog::new(plan));
+    app.export();
+    assert!(!app.root_modal_open());
+    settings_click(&mut app, &bridge);
+    assert_eq!(app.section, 4);
+    assert!(app.import_dialog.is_some());
+    assert!(app.export_dialog.is_some());
+
+    app.switch_module(0);
+    app.confirmation = Some(Confirmation::Quit);
+    assert!(app.root_modal_open());
+    settings_click(&mut app, &bridge);
+    assert_eq!(app.section, 0);
+    assert!(app.import_dialog.is_some());
+    assert!(app.export_dialog.is_some());
+    Ok(())
+}
+
+#[test]
 fn visible_hosts_and_redis_dialogs_block_navigation_but_hidden_owners_do_not() -> anyhow::Result<()>
 {
     for hosts in [false, true] {

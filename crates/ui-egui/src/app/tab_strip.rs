@@ -13,7 +13,7 @@ fn font() -> egui::FontId {
     egui::FontId::new(12., egui::FontFamily::Name("java-ui".into()))
 }
 
-fn title(tab: &Tab) -> Cow<'_, str> {
+pub(super) fn title(tab: &Tab) -> Cow<'_, str> {
     match &tab.panel {
         Panel::Sql { workbench, .. } if workbench.designer.is_some() => {
             if workbench
@@ -91,7 +91,7 @@ pub(super) fn width(ui: &Ui, tab: &Tab) -> f32 {
 }
 
 impl TomatoApp {
-    pub(super) fn tab_overflow(&mut self, ui: &mut Ui, rect: egui::Rect) {
+    pub(super) fn tab_overflow(&mut self, ui: &mut Ui, rect: egui::Rect, visible: &[usize]) {
         ui.painter()
             .rect_filled(rect, 0, crate::theme::NAV_BACKGROUND);
         self.icons.paint(
@@ -118,9 +118,10 @@ impl TomatoApp {
         }
         popup.show(|ui| {
             ui.spacing_mut().item_spacing.y=0.;
-            let width=self.tabs.iter().filter(|tab|tab.workspace_visible()).map(|tab|ui.painter().layout_no_wrap(menu_label(&title(tab)).into_owned(),font(),Color32::BLACK).size().x.ceil()).fold(0.,f32::max)+32.;
+            let tabs = visible.iter().map(|&index| &self.tabs[index]);
+            let width=tabs.clone().map(|tab|ui.painter().layout_no_wrap(menu_label(&title(tab)).into_owned(),font(),Color32::BLACK).size().x.ceil()).fold(0.,f32::max)+32.;
             let mut rows=Vec::new();
-            for tab in self.tabs.iter().filter(|tab| tab.workspace_visible()) {
+            for tab in tabs {
                 let caption=title(tab);let label=menu_label(&caption);let selected=self.active.as_deref()==Some(tab.id.as_str());
                 let response=menu_row(ui,&label,selected,width);
                 if fixture {rows.push(serde_json::json!({"title":caption,"label":label,"selected":selected,"x":response.rect.left(),"y":response.rect.top(),"width":response.rect.width(),"height":response.rect.height()}));}
@@ -258,23 +259,29 @@ pub(super) fn header(
             rect.min + egui::vec2(12. + label_width, 10.),
             egui::vec2(16., 16.),
         );
-        let center = slot.center();
-        for sign in [-1., 1.] {
-            ui.painter().line_segment(
-                [
-                    center + egui::vec2(-4., -4. * sign),
-                    center + egui::vec2(4., 4. * sign),
-                ],
-                egui::Stroke::new(1., Color32::from_gray(153)),
-            );
-        }
-        close = ui
-            .interact(
-                slot,
-                ui.make_persistent_id(("close", &tab.id)),
-                egui::Sense::click(),
-            )
-            .clicked();
+        close = close_button(ui, slot, &tab.id).clicked();
     }
     Header { response, close }
+}
+
+pub(super) fn close_button(ui: &Ui, rect: egui::Rect, tab_id: &str) -> egui::Response {
+    let center = rect.center();
+    for sign in [-1., 1.] {
+        ui.painter().line_segment(
+            [
+                center + egui::vec2(-4., -4. * sign),
+                center + egui::vec2(4., 4. * sign),
+            ],
+            egui::Stroke::new(1., Color32::from_gray(153)),
+        );
+    }
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id(("close", tab_id)),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "关闭标签页")
+    });
+    response
 }

@@ -33,6 +33,10 @@ enum Phase {
     Done(String),
 }
 impl Dialog {
+    pub(super) fn notice_open(&self) -> bool {
+        matches!(self.phase, Phase::Notice { .. } | Phase::Done(_))
+    }
+
     pub(super) fn new(plan: ImportPlan) -> Self {
         Self::from_shared(Arc::new(plan), None)
     }

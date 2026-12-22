@@ -5,7 +5,7 @@ mod interaction_tests;
 pub(crate) mod mouse;
 mod paint;
 mod selection;
-mod status_bar;
+pub(crate) mod status_bar;
 pub(crate) mod tools;
 mod viewport;
 use super::*;
@@ -49,6 +49,62 @@ pub(super) fn render(
     tab: &mut Tab,
     icons: &mut crate::icons::Icons,
 ) -> Option<Intent> {
+    render_terminal(ui, tab, icons, TerminalLayout::Tab, true, false)
+}
+
+pub(crate) fn render_workspace(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    icons: &mut crate::icons::Icons,
+    workspace_footer: bool,
+    ai_open: bool,
+) -> Option<Intent> {
+    render_terminal(
+        ui,
+        tab,
+        icons,
+        TerminalLayout::Tab,
+        !workspace_footer,
+        ai_open,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalLayout {
+    Tab,
+    Tile { active: bool },
+}
+
+pub(crate) fn render_tile(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    icons: &mut crate::icons::Icons,
+    active: bool,
+    show_footer: bool,
+) -> Option<Intent> {
+    if !active {
+        let opacity = ui.opacity();
+        ui.disable();
+        ui.set_opacity(opacity);
+    }
+    render_terminal(
+        ui,
+        tab,
+        icons,
+        TerminalLayout::Tile { active },
+        show_footer,
+        false,
+    )
+}
+
+fn render_terminal(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    icons: &mut crate::icons::Icons,
+    layout: TerminalLayout,
+    show_footer: bool,
+    ai_open: bool,
+) -> Option<Intent> {
     let Panel::Terminal {
         connection,
         session,
@@ -59,6 +115,8 @@ pub(super) fn render(
         return None;
     };
     let mut intent = None;
+    let show_tools = layout == TerminalLayout::Tab;
+    let interactive = layout != (TerminalLayout::Tile { active: false });
     let status = session.status();
     let transfer = session.transfer_state();
     let standalone = view.ssh.as_ref().is_some_and(|w| w.standalone.is_some());
@@ -75,13 +133,19 @@ pub(super) fn render(
         !mouse_reporting || parser.screen().scrollback() > 0 || shift
     };
     let bounds = ui.available_rect_before_wrap();
+    let footer_height = if show_footer { status_bar::HEIGHT } else { 0. };
     let mut terminal = egui::Rect::from_min_max(
         bounds.min,
-        egui::pos2(bounds.right(), (bounds.bottom() - 23.0).max(bounds.top())),
+        egui::pos2(
+            bounds.right(),
+            (bounds.bottom() - footer_height).max(bounds.top()),
+        ),
     );
     if let Some(workspace) = &mut view.ssh {
-        tools::choose_transfer(session, workspace, &transfer);
-        if !workspace.visible.is_empty() {
+        if interactive {
+            tools::choose_transfer(session, workspace, &transfer);
+        }
+        if show_tools && !workspace.visible.is_empty() {
             let tool_rect = if standalone {
                 terminal.max.x = bounds.left();
                 bounds
@@ -99,7 +163,8 @@ pub(super) fn render(
             intent = tools::render(ui, tool_rect, workspace, connection, icons, error);
         }
     }
-    if let Some(ports) = &mut view.local_ports
+    if show_tools
+        && let Some(ports) = &mut view.local_ports
         && ports.shown
     {
         let tool_rect = split_tools(ui, &mut terminal, &mut ports.ratio);
@@ -308,7 +373,7 @@ pub(super) fn render(
         {
             view.cursor.reset(now);
         }
-        let (cursor_visible, next_edge) = if view.appearance().cursor_blink {
+        let (cursor_visible, next_edge) = if interactive && view.appearance().cursor_blink {
             view.cursor.sample(now, status == Status::Ready)
         } else {
             (true, None)
@@ -332,46 +397,18 @@ pub(super) fn render(
         );
     }
     let bar = egui::Rect::from_min_max(egui::pos2(bounds.left(), terminal.bottom()), bounds.max);
-    if !standalone {
-        let zmodem = status_bar::zmodem_progress(ui.ctx(), &transfer, &mut view.zmodem_rate);
-        let upload = view
-            .ssh
-            .as_deref_mut()
-            .and_then(|workspace| super::upload_ui::status(ui.ctx(), workspace));
-        let progress = upload
-            .as_deref()
-            .map(|detail| ("SFTP 上传", detail))
-            .or_else(|| {
-                zmodem
-                    .as_ref()
-                    .map(|(label, detail)| (*label, detail.as_str()))
-            });
-        let tool_status = view.ssh.as_deref().map(tools::sidebar_status);
-        let environment_error = session
-            .environment_failed()
-            .then_some("SSH 环境变量未全部设置");
-        status_bar::render(
-            ui,
-            bar,
+    if show_footer && !standalone {
+        let footer = status_bar::Footer {
             connection,
-            &status,
-            progress,
-            (
-                tab.error.as_deref().or(environment_error),
-                tool_status.as_deref(),
-            ),
-            if view.ssh.is_some() {
-                tools::TOOLBAR_WIDTH
-            } else if connection.kind() == "LOCAL_TERMINAL" {
-                tools::TOOL_BUTTON_WIDTH
-            } else {
-                0.
-            },
-        );
-        if let Some(workspace) = &mut view.ssh {
-            tools::toolbar(ui, bar, workspace, icons, status == Status::Ready);
-        } else if connection.kind() == "LOCAL_TERMINAL" {
-            tools::local_ports::toolbar(ui, bar, &mut view.local_ports, icons);
+            session,
+            view,
+            error: tab.error.as_deref(),
+            status: &status,
+            transfer: &transfer,
+        };
+        let ai_open = (show_tools && connection.kind() == "SSH").then_some(ai_open);
+        if let Some(action) = footer.draw(ui, bar, icons, show_tools, ai_open) {
+            intent = Some(action);
         }
     }
     let menu = local_mouse
@@ -752,7 +789,9 @@ pub(super) fn render(
         }
     }
     if status == Status::Ready {
-        if let Some(text) = input::paste_dialog(ui.ctx(), &tab.id, &mut view.pending_paste) {
+        if interactive
+            && let Some(text) = input::paste_dialog(ui.ctx(), &tab.id, &mut view.pending_paste)
+        {
             let data = input::paste(text, parser.screen().bracketed_paste());
             view.clear_selection();
             send_input(
@@ -767,7 +806,7 @@ pub(super) fn render(
     } else {
         view.pending_paste = None;
     }
-    if let Status::Authentication { title, prompts } = status {
+    if interactive && let Status::Authentication { title, prompts } = status {
         view.focused_once = false;
         let first_prompt = view.answers.is_empty();
         view.answers.resize(prompts.len(), String::new());

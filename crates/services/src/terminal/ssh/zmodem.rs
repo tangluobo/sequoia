@@ -1,5 +1,5 @@
 //! Streaming ZMODEM adapter. File bytes never enter the VT parser or a full-file buffer.
-use super::Events;
+use super::{Events, Output};
 use anyhow::{Context, Result, ensure};
 use russh::{Channel, client};
 use std::{
@@ -86,12 +86,12 @@ pub(super) struct Bridge {
     mode: Mode,
     prefix: Vec<u8>,
     pub state: Shared,
-    output: mpsc::Sender<Vec<u8>>,
+    output: mpsc::Sender<Output>,
     last_input: Instant,
     finish_marker: u8,
 }
 impl Bridge {
-    pub fn new(state: Shared, output: mpsc::Sender<Vec<u8>>) -> Self {
+    pub fn new(state: Shared, output: mpsc::Sender<Output>) -> Self {
         Self {
             mode: Mode::Idle,
             prefix: Vec::new(),
@@ -147,7 +147,7 @@ impl Bridge {
 
     async fn notice(&self, message: &str, events: &Events) -> Result<()> {
         self.output
-            .send(terminal_notice(message))
+            .send(Output::Stream(terminal_notice(message)))
             .await
             .context("终端已关闭")?;
         events.wake();
@@ -340,7 +340,7 @@ impl Bridge {
     async fn normal(&self, data: &[u8], events: &Events) -> Result<()> {
         for chunk in data.chunks(4096) {
             self.output
-                .send(chunk.to_vec())
+                .send(Output::Stream(chunk.to_vec()))
                 .await
                 .context("终端已关闭")?;
             events.wake();

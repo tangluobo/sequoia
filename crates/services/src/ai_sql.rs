@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tomato_core::ai_sql::{self as policy, settings::Settings};
+pub(crate) mod catalog;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
     pub settings: Settings,
@@ -41,34 +42,52 @@ pub async fn generate(request: Request) -> Result<String> {
         request.retained_bytes() <= policy::MAX_TEXT,
         "AI SQL 请求超过 8 MiB"
     );
-    let timeout = Duration::from_secs(request.settings.timeout.max(1));
+    let system = policy::system(
+        Some(&request.dialect),
+        Some(&request.database),
+        Some(&request.schema),
+        Some(&request.structure),
+    );
+    let user = policy::user(Some(&request.prompt), Some(&request.selected));
+    let content = completion(request.settings, system, user).await?;
+    let sql = policy::clean(Some(&content));
+    ensure!(!sql.is_empty(), "模型没有返回 SQL");
+    ensure!(
+        policy::looks_sql(sql),
+        "模型返回的内容不像 SQL，请调整提示后重试"
+    );
+    Ok(sql.into())
+}
+
+pub(crate) async fn completion(settings: Settings, system: String, user: String) -> Result<String> {
+    let timeout = Duration::from_secs(settings.timeout.max(1));
     let client = reqwest::Client::builder()
         .connect_timeout(timeout.min(Duration::from_secs(30)))
         .timeout(timeout)
         .pool_max_idle_per_host(0)
         .build()?;
-    let body = serde_json::json!({"model":request.settings.model,"stream":false,"messages":[
-        {"role":"system","content":policy::system(Some(&request.dialect),Some(&request.database),Some(&request.schema),Some(&request.structure))},
-        {"role":"user","content":policy::user(Some(&request.prompt),Some(&request.selected))}
+    let body = serde_json::json!({"model":settings.model,"stream":false,"messages":[
+        {"role":"system","content":system},
+        {"role":"user","content":user}
     ]});
     let mut encoded = LimitedBody(Vec::new());
     serde_json::to_writer(&mut encoded, &body)
-        .map_err(|_| anyhow::anyhow!("AI SQL JSON 请求超过 8 MiB"))?;
+        .map_err(|_| anyhow::anyhow!("模型 JSON 请求超过 8 MiB"))?;
     drop(body);
     let mut outgoing = client
-        .post(policy::endpoint(Some(&request.settings.base)))
+        .post(policy::endpoint(Some(&settings.base)))
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(encoded.0);
-    if !request.settings.key.is_empty() {
-        outgoing = outgoing.bearer_auth(&request.settings.key);
+    if !settings.key.is_empty() {
+        outgoing = outgoing.bearer_auth(&settings.key);
     }
-    drop(request);
+    drop(settings);
     // Do not propagate reqwest's URL-bearing error chain: endpoints can contain credentials.
     let mut response = outgoing
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("AI SQL 接口连接失败或请求超时"))?;
+        .map_err(|_| anyhow::anyhow!("模型接口连接失败或请求超时"))?;
     ensure!(
         response
             .content_length()
@@ -80,7 +99,7 @@ pub async fn generate(request: Request) -> Result<String> {
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| anyhow::anyhow!("AI SQL 响应读取失败或请求超时"))?
+        .map_err(|_| anyhow::anyhow!("模型响应读取失败或请求超时"))?
     {
         ensure!(
             bytes.len().saturating_add(chunk.len()) <= policy::MAX_TEXT,
@@ -95,20 +114,13 @@ pub async fn generate(request: Request) -> Result<String> {
         status.as_u16(),
         policy::failure(Some(&text))
     );
-    let content = policy::content(&text)?;
-    let sql = policy::clean(Some(&content));
-    ensure!(!sql.is_empty(), "模型没有返回 SQL");
-    ensure!(
-        policy::looks_sql(sql),
-        "模型返回的内容不像 SQL，请调整提示后重试"
-    );
-    Ok(sql.into())
+    policy::content(&text)
 }
 struct LimitedBody(Vec<u8>);
 impl std::io::Write for LimitedBody {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.0.len().saturating_add(bytes.len()) > policy::MAX_TEXT {
-            return Err(std::io::Error::other("AI SQL JSON request limit"));
+            return Err(std::io::Error::other("Model JSON request limit"));
         }
         self.0.extend_from_slice(bytes);
         Ok(bytes.len())

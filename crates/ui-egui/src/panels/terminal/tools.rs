@@ -24,6 +24,39 @@ const TOOLBAR_SECTIONS: [Section; 4] = [
 ];
 pub(super) const TOOL_BUTTON_WIDTH: f32 = 28.;
 pub(super) const TOOLBAR_WIDTH: f32 = TOOLBAR_SECTIONS.len() as f32 * TOOL_BUTTON_WIDTH;
+pub(crate) const AI_BUTTON_WIDTH: f32 = 32.;
+
+pub(crate) fn ai_button(ui: &Ui, rect: egui::Rect, selected: bool) -> bool {
+    let response = ui.interact(rect, ui.make_persistent_id("ssh-ai"), egui::Sense::click());
+    if selected || response.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(rect, 0, crate::theme::TREE_SELECTED);
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 0, crate::theme::TREE_HOVER);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "AI",
+        crate::theme::java_font(12.),
+        Color32::from_rgb(35, 90, 147),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            "SSH AI 助手",
+        )
+    });
+    response
+        .on_hover_text(if selected {
+            "关闭 SSH AI 助手"
+        } else {
+            "打开 SSH AI 助手"
+        })
+        .clicked()
+}
 
 pub(super) fn toolbar(
     ui: &mut Ui,

@@ -185,6 +185,13 @@ impl TomatoApp {
         schema: String,
         direct: bool,
     ) {
+        if let Some(draft) = &self.table_transfer {
+            self.context.send_viewport_cmd_to(
+                egui::ViewportId::from_hash_of(("table-transfer", &draft.id)),
+                egui::ViewportCommand::Focus,
+            );
+            return;
+        }
         let Some(mut source) = self
             .store
             .connections

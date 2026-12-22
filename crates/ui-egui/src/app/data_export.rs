@@ -40,6 +40,10 @@ impl Drop for Draft {
     }
 }
 impl Draft {
+    pub(super) fn scope_confirmation_open(&self) -> bool {
+        self.scope
+    }
+
     fn new(
         snapshot: Snapshot,
         connection: Connection,

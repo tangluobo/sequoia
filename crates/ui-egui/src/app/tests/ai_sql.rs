@@ -1,5 +1,6 @@
 use super::*;
 use std::time::{Duration, Instant};
+use tomato_core::ai_sql::settings::{Profile, Settings};
 fn wait(app: &mut TomatoApp, done: impl Fn(&TomatoApp) -> bool) -> anyhow::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let ctx = app.context.clone();
@@ -77,13 +78,18 @@ fn real_ai_request_survives_other_queries_inserts_at_current_caret_and_never_exe
     app.open_connection(connection.clone());
     wait(&mut app, |app| app.pending.is_empty())?;
     let id = app.active.clone().unwrap();
-    for (name, value) in [
-        ("aiApiBaseUrl", format!("http://{address}/v1")),
-        ("aiModel", "fixture-model".into()),
-        ("aiApiKey", "fixture-key".into()),
-    ] {
-        app.settings.extra.insert(name.into(), value.into());
-    }
+    let profile = Profile::new(
+        "Fixture model".into(),
+        &Settings {
+            base: format!("http://{address}/v1"),
+            model: "fixture-model".into(),
+            key: "fixture-key".into(),
+            timeout: 15,
+            include_schema: true,
+        },
+    );
+    Profile::set_default(&mut app.settings, profile.id.clone());
+    Profile::store_all(&[profile], &mut app.settings)?;
     if let Panel::Sql { sql, workbench, .. } = &mut app.tabs[0].panel {
         *sql = "-- ai: 人数\nSELECT 7;".into();
         workbench.completion.selection = egui::text::CCursorRange::one(egui::text::CCursor::new(6));
@@ -99,6 +105,7 @@ fn real_ai_request_survives_other_queries_inserts_at_current_caret_and_never_exe
     );
     assert!(!app.tabs[0].busy);
     let request = received.recv_timeout(Duration::from_secs(15))?;
+    assert_eq!(request["model"], "fixture-model");
     assert_eq!(request["messages"][1]["content"], "需求：人数");
     assert!(!request.to_string().contains("fixture-key"));
     assert!(!request.to_string().contains("SELECT 7;"));

@@ -3,6 +3,123 @@ use crate::panels::transfer_progress::{self, Rate};
 use std::time::Instant;
 use tomato_services::terminal::ssh::zmodem::TransferState;
 
+pub(crate) const HEIGHT: f32 = 23.;
+
+pub(super) struct Footer<'a> {
+    pub connection: &'a tomato_core::Connection,
+    pub session: &'a tomato_services::terminal::Terminal,
+    pub view: &'a mut crate::tabs::terminal::TerminalViewState,
+    pub error: Option<&'a str>,
+    pub status: &'a Status,
+    pub transfer: &'a TransferState,
+}
+
+impl Footer<'_> {
+    pub(super) fn draw(
+        self,
+        ui: &mut Ui,
+        bar: egui::Rect,
+        icons: &mut crate::icons::Icons,
+        show_tools: bool,
+        ai_open: Option<bool>,
+    ) -> Option<Intent> {
+        let Self {
+            connection,
+            session,
+            view,
+            error,
+            status,
+            transfer,
+        } = self;
+        let zmodem = zmodem_progress(ui.ctx(), transfer, &mut view.zmodem_rate);
+        let upload = view
+            .ssh
+            .as_deref_mut()
+            .and_then(|workspace| super::super::upload_ui::status(ui.ctx(), workspace));
+        let progress = upload
+            .as_deref()
+            .map(|detail| ("SFTP 上传", detail))
+            .or_else(|| {
+                zmodem
+                    .as_ref()
+                    .map(|(label, detail)| (*label, detail.as_str()))
+            });
+        let tool_status = view.ssh.as_deref().map(tools::sidebar_status);
+        let environment_error = session
+            .environment_failed()
+            .then_some("SSH 环境变量未全部设置");
+        let toolbar_width = if show_tools && view.ssh.is_some() {
+            tools::TOOLBAR_WIDTH
+        } else if connection.kind() == "LOCAL_TERMINAL" {
+            tools::TOOL_BUTTON_WIDTH
+        } else {
+            0.
+        };
+        render(
+            ui,
+            bar,
+            connection,
+            status,
+            progress,
+            (error.or(environment_error), tool_status.as_deref()),
+            toolbar_width
+                + if ai_open.is_some() {
+                    tools::AI_BUTTON_WIDTH
+                } else {
+                    0.
+                },
+        );
+        let ai_clicked = ai_open.is_some_and(|selected| {
+            tools::ai_button(
+                ui,
+                egui::Rect::from_min_size(
+                    egui::pos2(
+                        bar.right() - toolbar_width - tools::AI_BUTTON_WIDTH,
+                        bar.top(),
+                    ),
+                    egui::vec2(tools::AI_BUTTON_WIDTH, bar.height()),
+                ),
+                selected,
+            )
+        });
+        if show_tools && let Some(workspace) = &mut view.ssh {
+            tools::toolbar(ui, bar, workspace, icons, *status == Status::Ready);
+        } else if connection.kind() == "LOCAL_TERMINAL" {
+            tools::local_ports::toolbar(ui, bar, &mut view.local_ports, icons);
+        }
+        ai_clicked.then_some(Intent::SshAi)
+    }
+}
+
+pub(crate) fn workspace_footer(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    icons: &mut crate::icons::Icons,
+    show_tools: bool,
+    ai_open: bool,
+) -> Option<Intent> {
+    let Panel::Terminal {
+        connection,
+        session,
+        view,
+        ..
+    } = &mut tab.panel
+    else {
+        return None;
+    };
+    let status = session.status();
+    let transfer = session.transfer_state();
+    Footer {
+        connection,
+        session,
+        view,
+        error: tab.error.as_deref(),
+        status: &status,
+        transfer: &transfer,
+    }
+    .draw(ui, ui.max_rect(), icons, show_tools, Some(ai_open))
+}
+
 pub(super) fn zmodem_progress(
     ctx: &egui::Context,
     state: &TransferState,
@@ -170,6 +287,12 @@ mod tests {
         });
         let mut tab = crate::tabs::create_tab(connection, Some(runtime.handle()))?;
         let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name("java-ui".into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        crate::font_assets::install(&ctx, fonts);
         crate::theme::install(&ctx);
         let mut icons = crate::icons::Icons::default();
         let mut frame = |tab: &mut Tab| {

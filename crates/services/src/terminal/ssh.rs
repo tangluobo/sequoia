@@ -9,7 +9,7 @@ pub(crate) mod publish;
 pub mod tools;
 pub mod tunnel;
 pub mod zmodem;
-use super::{Prompt, Status};
+use super::{Output, Prompt, Status, command_line::Diagnostic};
 use anyhow::{Context, Result, bail, ensure};
 use russh::{ChannelMsg, client, keys};
 use std::{
@@ -35,11 +35,12 @@ enum Input {
     Transfer(zmodem::Choice),
     PrepareUpload,
     CancelLogon,
+    Diagnostic(Diagnostic),
 }
 pub struct RemoteTerminal {
     input: mpsc::Sender<Input>,
     size: tokio::sync::watch::Sender<(u16, u16)>,
-    pub(super) output: mpsc::Receiver<Vec<u8>>,
+    pub(super) output: mpsc::Receiver<Output>,
     state: Arc<Mutex<Status>>,
     notifier: Notifier,
     task: tokio::task::JoinHandle<()>,
@@ -56,7 +57,7 @@ impl RemoteTerminal {
         let _ = (&mut self.task).await;
     }
     pub fn try_read(&mut self) -> Option<Vec<u8>> {
-        self.output.try_recv().ok()
+        self.output.try_recv().ok().map(Output::into_bytes)
     }
     pub fn start(
         runtime: &tokio::runtime::Handle,
@@ -137,10 +138,10 @@ impl RemoteTerminal {
             {
                 let error = "SSH 连接已关闭，传输未完成";
                 *transfer = zmodem::TransferState::Failed(error.into());
-                let _ = output_send.try_send(zmodem::terminal_notice(&format!(
+                let _ = output_send.try_send(Output::Stream(zmodem::terminal_notice(&format!(
                     "{}失败: {error}",
                     zmodem::direction(upload)
-                )));
+                ))));
             }
             events.set(match result {
                 Ok(()) => Status::Exited,
@@ -171,6 +172,12 @@ impl RemoteTerminal {
     pub(super) fn cancel_logon(&self) -> Result<()> {
         self.input
             .try_send(Input::CancelLogon)
+            .map_err(|_| anyhow::anyhow!("SSH 输入队列已满或会话已关闭"))
+    }
+    pub fn run_diagnostic(&self, diagnostic: Diagnostic) -> Result<()> {
+        ensure!(self.status() == Status::Ready, "SSH 尚未连接");
+        self.input
+            .try_send(Input::Diagnostic(diagnostic))
             .map_err(|_| anyhow::anyhow!("SSH 输入队列已满或会话已关闭"))
     }
     pub fn request(&mut self, operation: tools::Operation) -> Result<u64> {
@@ -374,7 +381,7 @@ async fn run(
     connection: Connection,
     known_hosts: PathBuf,
     input: &mut mpsc::Receiver<Input>,
-    output: mpsc::Sender<Vec<u8>>,
+    output: mpsc::Sender<Output>,
     mut size: tokio::sync::watch::Receiver<(u16, u16)>,
     events: &Events,
     mut tools: ToolIo,
@@ -481,7 +488,7 @@ async fn run(
             },
             _=logon.timed_out()=>{
                 logon.cancel();
-                let _ = output.try_send("\r\n[SSH] 自动登录等待超时。\r\n".as_bytes().to_vec());
+                let _ = output.try_send(Output::Stream("\r\n[SSH] 自动登录等待超时。\r\n".as_bytes().to_vec()));
             },
             _=async {
                 match &startup_output {
@@ -542,6 +549,24 @@ async fn run(
                 Some(Input::CancelLogon)=>{
                     shell_startup = None;
                     logon.cancel();
+                },
+                Some(Input::Diagnostic(diagnostic))=>{
+                    if jobs.len() >= 4 || transfer.active() || logon.pending() {
+                        let _ = output.try_send(Output::Diagnostic(diagnostic_output(
+                            diagnostic, Err(anyhow::anyhow!("SSH 会话正忙，请稍后重试")),
+                        )));
+                        events.wake();
+                    } else {
+                        let contexts = contexts.clone();
+                        let output = output.clone();
+                        let notifier = events.notifier.clone();
+                        jobs.spawn(async move {
+                            let result = contexts.exec(diagnostic.command()).await;
+                            let _ = output.send(Output::Diagnostic(diagnostic_output(diagnostic, result))).await;
+                            let callback = notifier.lock().ok().and_then(|n| n.clone());
+                            if let Some(callback) = callback { callback(); }
+                        });
+                    }
                 },
                 Some(Input::Answers(_))=>{},None=>break},
             changed=size.changed(),if startup_output.is_none()=>{
@@ -619,6 +644,23 @@ struct ToolIo {
     shell: bool,
     logon_pending: Arc<AtomicBool>,
     environment_failed: Arc<AtomicBool>,
+}
+
+fn diagnostic_output(diagnostic: Diagnostic, result: Result<String>) -> Vec<u8> {
+    let text = result.unwrap_or_else(|error| format!("{error:#}"));
+    let mut output = format!("\r\n{}\r\n", diagnostic.command());
+    for ch in text.chars().take(8192) {
+        match ch {
+            '\n' => output.push_str("\r\n"),
+            '\t' => output.push(' '),
+            ch if !ch.is_control() => output.push(ch),
+            _ => {}
+        }
+    }
+    if !output.ends_with("\r\n") {
+        output.push_str("\r\n");
+    }
+    output.into_bytes()
 }
 
 async fn timed<T>(

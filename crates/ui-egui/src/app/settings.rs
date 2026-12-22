@@ -17,6 +17,7 @@ pub(super) enum Page {
     System,
     Ssh,
     Rdp,
+    Models,
 }
 #[cfg(test)]
 mod tests;
@@ -77,12 +78,17 @@ impl Form {
                 next.ssh_service_management_enabled = self.ssh_service_management_enabled;
                 next.ssh_default_file_view_mode = self.ssh_default_file_view_mode.clone();
             }
+            Page::Models => {}
         }
     }
 }
 impl TomatoApp {
     pub(super) fn settings_view(&mut self, ui: &mut Ui) {
         page_tabs(ui, &mut self.settings_page);
+        if self.settings_page == Page::Models {
+            self.model_settings_view(ui);
+            return;
+        }
         let mut form = self
             .settings_form
             .take()
@@ -122,6 +128,7 @@ impl TomatoApp {
                     });
                     ui.add(crate::theme::green_button("应用并保存")).clicked()
                 }
+                Page::Models => unreachable!("model settings use their own editor"),
             })
             .inner;
         if sidebar_changed && !self.save_sidebar_visibility(form.sidebar_visible) {
@@ -227,6 +234,7 @@ fn page_tabs(ui: &mut Ui, selected: &mut Page) {
                 (Page::System, "系统设置"),
                 (Page::Ssh, "SSH终端"),
                 (Page::Rdp, "远程桌面"),
+                (Page::Models, "大模型配置"),
             ] {
                 let (row, response) =
                     ui.allocate_exact_size(egui::vec2(width, height), Sense::click());

@@ -125,6 +125,7 @@ impl TomatoApp {
             self.rdp_viewport_ui(ui);
             return;
         }
+        self.update_model_catalogs(ui.ctx());
         let outer = ui.max_rect();
         ui.painter().rect_filled(outer, 0, Color32::WHITE);
         ui.painter().rect_stroke(
@@ -170,7 +171,12 @@ impl TomatoApp {
                         })
                     });
                     match self.section {
-                        0 => self.workspace_view(ui, true),
+                        0 => {
+                            if self.tab_filters.ssh_only() {
+                                self.ssh_broadcast_panel(ui);
+                            }
+                            self.workspace_view(ui, true);
+                        }
                         1 => {
                             if self.active.is_some() {
                                 self.workspace_view(ui, false);
@@ -256,6 +262,7 @@ impl TomatoApp {
         self.development_preview(&ctx);
         self.table_designer_preview(&ctx);
         self.query_result_dialogs(&ctx);
+        self.model_provider_dialog(&ctx);
         self.ai_sql_dialog(&ctx);
         self.backup_dialog(&ctx);
         self.data_export_dialog(&ctx);
@@ -272,15 +279,21 @@ impl TomatoApp {
         self.local_tree_dialog(&ctx);
         self.remote_properties(&ctx);
         if let Some(message) = self.error.clone() {
-            crate::native_dialog::Window::new("操作失败")
-                .collapsible(false)
-                .resizable(false)
+            let mut close = false;
+            let dialog = crate::native_dialog::Modal::new(egui::Id::new("操作失败"), "操作失败")
+                .width(420.)
                 .show(&ctx, |ui| {
-                    ui.label(&message);
-                    if ui.button("确定").clicked() {
-                        self.error = None;
-                    }
+                    ui.set_width(ui.available_width().min(400.));
+                    egui::ScrollArea::vertical()
+                        .max_height(360.)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(&message).wrap());
+                        });
+                    close = ui.button("确定").clicked();
                 });
+            if close || dialog.cancel_requested() {
+                self.error = None;
+            }
         }
         if self.tabs.iter().any(|tab| tab.busy) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -298,26 +311,22 @@ impl TomatoApp {
                 self.layout.nav = ui.max_rect();
                 ui.add_space(20.0);
                 for (index, (name, label)) in MODULES.iter().enumerate() {
-                    let (row, response) = ui.allocate_exact_size(
-                        egui::vec2(theme::NAV_WIDTH, if index == 1 { 45.0 } else { 40.0 }),
-                        egui::Sense::click(),
-                    );
-                    if response.hovered() {
-                        ui.painter().rect_filled(
-                            egui::Rect::from_center_size(row.center(), egui::vec2(40.0, 40.0)),
-                            8,
-                            Color32::from_gray(224),
-                        );
-                    }
-                    self.icons.paint(
+                    if self.navigation_button(
                         ui,
                         &format!("nav/{name}.svg"),
-                        egui::Rect::from_center_size(row.center(), egui::vec2(24.0, 24.0)),
-                    );
-                    if response.on_hover_text(*label).clicked() {
+                        label,
+                        if index == 1 { 45.0 } else { 40.0 },
+                    ) {
                         self.switch_module(index);
                     }
-                    ui.add_space(10.0);
+                }
+                if self.navigation_button(
+                    ui,
+                    "images/connect/tree-icons/cloud-product.svg",
+                    "云端协作",
+                    40.0,
+                ) {
+                    self.open_collaboration();
                 }
                 // Keep navigation's border inside its own background, like
                 // the header border; the neighbouring panel owns its fill.
@@ -332,9 +341,39 @@ impl TomatoApp {
                 );
             });
     }
-    fn switch_module(&mut self, index: usize) {
+    fn navigation_button(&mut self, ui: &mut Ui, icon: &str, label: &str, height: f32) -> bool {
+        let (row, response) =
+            ui.allocate_exact_size(egui::vec2(theme::NAV_WIDTH, height), egui::Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(
+                egui::Rect::from_center_size(row.center(), egui::vec2(40.0, 40.0)),
+                8,
+                Color32::from_gray(224),
+            );
+        }
+        self.icons.paint(
+            ui,
+            icon,
+            egui::Rect::from_center_size(row.center(), egui::vec2(24.0, 24.0)),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        ui.add_space(10.0);
+        response.on_hover_text(label).clicked()
+    }
+    pub(super) fn switch_module(&mut self, index: usize) {
         if index == self.section {
             return;
+        }
+        if self.section == 0
+            && let Some(pane) = &mut self.ssh_ai_pane
+        {
+            pane.cancel_direct_execution();
+        }
+        if self.section == 4 {
+            self.ai_sql_setup = None;
+            self.provider_dialog = None;
         }
         self.module_active[self.section] = self.active.take();
         self.section = index;
@@ -567,15 +606,26 @@ impl TomatoApp {
             egui::Sense::hover(),
         );
         self.layout.header = rect;
-        header_divider(ui, rect);
-        let cloud =
-            egui::Rect::from_min_size(rect.min + egui::vec2(12.0, 7.0), egui::vec2(106.0, 28.0));
-        if ui.place(cloud, egui::Button::new("云端协作")).clicked() {
-            self.open_collaboration();
-        }
         let button_start = rect.right() - 126.0;
+        let drag_left = if self.section == 0 {
+            let was_filtered = self.tab_filters.is_active();
+            let left = self
+                .tab_filters
+                .show(ui, rect, button_start, &mut self.icons);
+            if was_filtered && !self.tab_filters.is_active() && self.active.is_none() {
+                self.active = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.workspace_visible())
+                    .map(|tab| tab.id.clone());
+            }
+            left
+        } else {
+            rect.left()
+        };
+        header_divider(ui, rect);
         let drag = egui::Rect::from_min_max(
-            rect.min + egui::vec2(124.0, 0.0),
+            egui::pos2(drag_left, rect.top()),
             egui::pos2(button_start, rect.bottom()),
         );
         let response = ui.interact(
@@ -690,23 +740,45 @@ impl TomatoApp {
         let mut file_action = None;
         let mut table_action = None;
         let mut desktop_action = None;
-        let visible_ids = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.workspace_visible())
-            .map(|tab| tab.id.clone())
-            .collect::<Vec<_>>();
-        if tabs_visible && self.tabs.iter().any(|tab| tab.workspace_visible()) {
+        let mut visible = if tabs_visible {
+            self.tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, tab)| self.tab_filters.shows(tab).then_some(index))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if tabs_visible
+            && self.tab_filters.is_active()
+            && !visible
+                .iter()
+                .any(|&index| self.active.as_ref() == Some(&self.tabs[index].id))
+        {
+            self.active = visible.first().map(|&index| self.tabs[index].id.clone());
+        }
+        let tiled = tabs_visible
+            && self.tab_filters.ssh_only()
+            && self.ssh_broadcast.tiled
+            && !self.visible_panel_modal_open()
+            && visible.iter().any(|&index| {
+                let tab = &self.tabs[index];
+                self.active.as_ref() == Some(&tab.id)
+                    && super::ssh_commands::ssh_terminal(tab).is_some()
+            });
+        if tiled {
+            // Shell titles and close controls are drawn directly on their tiles.
+            visible.retain(|&index| super::ssh_commands::ssh_terminal(&self.tabs[index]).is_none());
+        }
+        if !visible.is_empty() {
             let (strip, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), theme::TAB_HEIGHT),
                 egui::Sense::hover(),
             );
             ui.painter().rect_filled(strip, 0, theme::NAV_BACKGROUND);
-            let overflowing = self
-                .tabs
+            let overflowing = visible
                 .iter()
-                .filter(|tab| tab.workspace_visible())
-                .map(|tab| super::tab_strip::width(ui, tab))
+                .map(|&index| super::tab_strip::width(ui, &self.tabs[index]))
                 .sum::<f32>()
                 > strip.width();
             let list = egui::Rect::from_min_max(
@@ -719,9 +791,8 @@ impl TomatoApp {
                 ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        for tab in self.tabs.iter().filter(|tab| {
-                            tab.workspace_visible()
-                        }) {
+                        for (index, &tab_index) in visible.iter().enumerate() {
+                            let tab = &self.tabs[tab_index];
                             let redis = matches!(tab.panel, Panel::Redis { .. });
                             let object_browser=matches!(&tab.panel,Panel::Sql{workbench,..}if workbench.browser.is_some());
                             let header = super::tab_strip::header(ui, tab, &mut self.icons, self.active.as_deref() == Some(&tab.id));
@@ -746,8 +817,8 @@ impl TomatoApp {
                                 if redis&&ui.add_enabled(!tab.busy,crate::compact_menu::Item::new("刷新")).clicked(){refresh_redis=Some(tab.id.clone());ui.close();}
                                 if object_browser&&ui.add_enabled(!tab.busy,crate::compact_menu::Item::new("刷新对象")).clicked(){refresh_objects=Some(tab.id.clone());ui.close();}
                                 if matches!(tab.panel,Panel::Sql{..}){
-                                    ui.separator();let index=visible_ids.iter().position(|id|id==&tab.id).unwrap_or_default();
-                                    for(label,side,enabled)in [("关闭左侧",super::tab_closes::Side::Left,index>0),("关闭右侧",super::tab_closes::Side::Right,index+1<visible_ids.len()),("关闭全部",super::tab_closes::Side::All,true)]{if ui.add_enabled(enabled,crate::compact_menu::Item::new(label)).clicked(){close_group=Some((tab.id.clone(),side));ui.close();}}
+                                    ui.separator();
+                                    for(label,side,enabled)in [("关闭左侧",super::tab_closes::Side::Left,index>0),("关闭右侧",super::tab_closes::Side::Right,index+1<visible.len()),("关闭全部",super::tab_closes::Side::All,true)]{if ui.add_enabled(enabled,crate::compact_menu::Item::new(label)).clicked(){close_group=Some((tab.id.clone(),side));ui.close();}}
                                 }
                             });
 
@@ -765,6 +836,7 @@ impl TomatoApp {
                         egui::pos2(strip.right() - 16., strip.top()),
                         strip.max,
                     ),
+                    &visible,
                 );
             }
             ui.advance_cursor_after_rect(strip);
@@ -773,6 +845,9 @@ impl TomatoApp {
                 ui.max_rect().max,
             );
             ui.set_clip_rect(ui.clip_rect().intersect(boundary));
+        } else if tabs_visible && self.tab_filters.is_active() && !tiled {
+            ui.data_mut(|data| data.remove::<egui::Id>(active_key));
+            ui.centered_and_justified(|ui| ui.label("没有符合筛选条件的标签页"));
         }
         if let Some((id, action)) = rdp_action {
             self.rdp_action(&id, action);
@@ -817,15 +892,63 @@ impl TomatoApp {
             }
         }
         if let Some(id) = close {
-            if self.tabs.iter().any(|tab| tab.id == id && tab.dirty()) {
-                self.confirmation = Some(Confirmation::Close(id));
-            } else {
-                self.close(&id);
+            self.request_tab_close(id);
+        }
+        let mut footer_tab = None;
+        let ai_open = self
+            .active
+            .as_deref()
+            .is_some_and(|id| self.ssh_session_ai_open(id));
+        if tabs_visible
+            && self.ssh_assistant_has_shared_footer()
+            && let Some(tab) = self.tabs.iter_mut().find(|tab| {
+                self.active.as_ref() == Some(&tab.id)
+                    && super::ssh_commands::ssh_terminal(tab).is_some()
+            })
+        {
+            let id = tab.id.clone();
+            let intent = egui::Panel::bottom("ssh-ai-workspace-footer")
+                .exact_size(panels::terminal::status_bar::HEIGHT)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    panels::terminal::status_bar::workspace_footer(
+                        ui,
+                        tab,
+                        &mut self.icons,
+                        !tiled,
+                        ai_open,
+                    )
+                })
+                .inner;
+            if let Some(intent) = intent {
+                self.handle_intent(&id, intent);
             }
+            footer_tab = Some(id);
+        }
+        if tabs_visible {
+            self.ssh_assistant_panel(ui);
+            if self.section != 0 {
+                return;
+            }
+        }
+        if tiled
+            && self.ssh_tiles(
+                ui,
+                tab_clicked || last_active != self.active.as_deref().map(egui::Id::new),
+                footer_tab.as_deref(),
+            )
+        {
+            if let Some(active) = self.active.as_deref().map(egui::Id::new) {
+                ui.data_mut(|data| data.insert_temp(active_key, active));
+            }
+            return;
         }
         if let Some(index) = self.tabs.iter().position(|tab| {
             Some(&tab.id) == self.active.as_ref()
                 && !matches!(&tab.panel,Panel::NativeDesktop{view,..}if view.window.is_some())
+                && (!tabs_visible || !self.tab_filters.is_active() || self.tab_filters.shows(tab))
         }) {
             let id = self.tabs[index].id.clone();
             if (tab_clicked || last_active != Some(egui::Id::new(&id)))
@@ -834,6 +957,8 @@ impl TomatoApp {
                 view.focused_once = false;
             }
             self.load_object_tab(&id);
+            let workspace_footer = footer_tab.as_ref() == Some(&id);
+            let ai_open = self.ssh_session_ai_open(&id);
             let intent = ui
                 .push_id(&id, |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
@@ -847,13 +972,23 @@ impl TomatoApp {
                     if let Some(rendered) = self.render_file_documents(ui, index) {
                         return rendered.intent;
                     }
-                    panels::render_with_connections(
-                        ui,
-                        &mut self.tabs[index],
-                        &mut self.icons,
-                        &self.store.connections,
-                    )
-                    .map(|intent| (id.clone(), intent))
+                    let intent = if workspace_footer || ai_open {
+                        panels::terminal::render_workspace(
+                            ui,
+                            &mut self.tabs[index],
+                            &mut self.icons,
+                            workspace_footer,
+                            ai_open,
+                        )
+                    } else {
+                        panels::render_with_connections(
+                            ui,
+                            &mut self.tabs[index],
+                            &mut self.icons,
+                            &self.store.connections,
+                        )
+                    };
+                    intent.map(|intent| (id.clone(), intent))
                 })
                 .inner;
             if let Some((target, intent)) = intent {

@@ -1,6 +1,7 @@
 mod bash;
 pub mod control;
 pub mod cursor;
+pub(crate) mod diagnostics;
 pub(crate) mod key_actions;
 pub(crate) mod local_ports;
 #[derive(Default)]

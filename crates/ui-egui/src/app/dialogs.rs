@@ -532,51 +532,49 @@ impl TomatoApp {
             }
             _ => None,
         };
-        crate::native_dialog::placement::center_window(
-            ctx,
-            crate::native_dialog::Window::new("确认操作"),
-        )
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            if let Some((_, title, _)) = &editor {
-                ui.label(format!("文件 \"{title}\" 已修改未保存，是否保存？"));
-            } else {
-                if let Some(Confirmation::Delete(ids)) = &self.confirmation {
-                    if let Some(folder) = folder {
-                        ui.label(format!("确定要删除目录 \"{}\" 吗？", folder.name));
-                        ui.label("该目录下包含子节点，请选择操作：");
-                    } else if ids.len() == 1 {
-                        if let Some(c) = self.store.connections.iter().find(|c| c.id == ids[0]) {
-                            ui.label(format!("确定要删除 \"{}\" 吗？", c.name));
+        let dialog = crate::native_dialog::Modal::new(egui::Id::new("确认操作"), "确认操作")
+            .width(390.)
+            .show(ctx, |ui| {
+                if let Some((_, title, _)) = &editor {
+                    ui.label(format!("文件 \"{title}\" 已修改未保存，是否保存？"));
+                } else {
+                    if let Some(Confirmation::Delete(ids)) = &self.confirmation {
+                        if let Some(folder) = folder {
+                            ui.label(format!("确定要删除目录 \"{}\" 吗？", folder.name));
+                            ui.label("该目录下包含子节点，请选择操作：");
+                        } else if ids.len() == 1 {
+                            if let Some(c) = self.store.connections.iter().find(|c| c.id == ids[0])
+                            {
+                                ui.label(format!("确定要删除 \"{}\" 吗？", c.name));
+                            }
+                        } else {
+                            ui.label(format!("确定要删除选中的 {} 个节点吗？", ids.len()));
+                            ui.label("所选目录会连同其子节点一起删除，此操作无法撤销。");
                         }
                     } else {
-                        ui.label(format!("确定要删除选中的 {} 个节点吗？", ids.len()));
-                        ui.label("所选目录会连同其子节点一起删除，此操作无法撤销。");
+                        ui.label("有尚未保存的文件，放弃更改？");
                     }
-                } else {
-                    ui.label("有尚未保存的文件，放弃更改？");
                 }
-            }
-            ui.horizontal(|ui| {
-                if folder.is_some() {
-                    keep_children |= ui.button("保留子节点").clicked();
-                }
-                if let Some((_, _, busy)) = &editor {
-                    save |= ui.add_enabled(!*busy, egui::Button::new("保存")).clicked();
-                }
-                accepted |= ui
-                    .button(if editor.is_some() {
-                        "不保存"
-                    } else if folder.is_some() {
-                        "连同子节点一起删除"
-                    } else {
-                        "确认"
-                    })
-                    .clicked();
-                cancel |= ui.button("取消").clicked();
+                ui.horizontal(|ui| {
+                    if folder.is_some() {
+                        keep_children |= ui.button("保留子节点").clicked();
+                    }
+                    if let Some((_, _, busy)) = &editor {
+                        save |= ui.add_enabled(!*busy, egui::Button::new("保存")).clicked();
+                    }
+                    accepted |= ui
+                        .button(if editor.is_some() {
+                            "不保存"
+                        } else if folder.is_some() {
+                            "连同子节点一起删除"
+                        } else {
+                            "确认"
+                        })
+                        .clicked();
+                    cancel |= ui.button("取消").clicked();
+                });
             });
-        });
+        cancel |= dialog.cancel_requested();
         if save {
             if let Some((id, _, _)) = &editor
                 && let Some(Tab {

@@ -46,6 +46,10 @@ pub(crate) struct Draft {
     pub scroll_areas: [Option<egui::Id>; 3],
 }
 impl Draft {
+    pub(in crate::app) fn modal_open(&self) -> bool {
+        self.confirm_restore || self.complete.is_some() || self.notice.is_some()
+    }
+
     pub fn new(connection: Connection, scope: Scope, ctx: &egui::Context) -> Self {
         let repaint = ctx.clone();
         Self {

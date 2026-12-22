@@ -14,10 +14,14 @@ impl TomatoApp {
         );
         if std::env::var("TOMATO_UI_PREVIEW").as_deref() == Ok("ai_sql_settings") {
             self.open_ai_settings(None);
+            return Ok(());
         } else {
-            self.settings
-                .extra
-                .insert("aiModel".into(), "fixture-model".into());
+            use tomato_core::ai_sql::settings::{Profile, Settings};
+            let mut settings = Settings::read(&SettingsState::default());
+            settings.model = "fixture-model".into();
+            let profile = Profile::new("Fixture model".into(), &settings);
+            Profile::set_default(&mut self.settings, profile.id.clone());
+            Profile::store_all(&[profile], &mut self.settings)?;
             let mut tab = tabs::create_tab(Connection::new("SQLITE"), None)?;
             if let Panel::Sql { workbench, .. } = &mut tab.panel {
                 workbench.schema = "main".into();

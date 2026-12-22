@@ -1128,6 +1128,9 @@ impl TomatoApp {
         }
     }
     pub(super) fn import(&mut self) {
+        if self.import_reader.is_some() || self.import_dialog.is_some() {
+            return;
+        }
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("Tomato 配置", &["json"])
             .pick_file()
@@ -1136,7 +1139,12 @@ impl TomatoApp {
         }
     }
     pub(super) fn export(&mut self) {
-        if self.store.connections.is_empty() {
+        if self.export_dialog.is_some() {
+            self.context.send_viewport_cmd_to(
+                egui::ViewportId::from_hash_of("export-connections"),
+                egui::ViewportCommand::Focus,
+            );
+        } else if self.store.connections.is_empty() {
             self.error = Some("没有可导出的连接".into());
         } else {
             self.export_dialog = Some(super::export::Dialog::default());

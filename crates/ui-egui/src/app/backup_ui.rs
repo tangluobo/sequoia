@@ -34,6 +34,9 @@ impl TomatoApp {
         scope: tomato_core::backup::Scope,
         name: String,
     ) {
+        if self.focus_busy_backup() {
+            return;
+        }
         if let Some(old) = self.backup_dialog.take() {
             old.release(&self.context);
         }
@@ -47,6 +50,9 @@ impl TomatoApp {
         connection: Connection,
         scope: tomato_core::backup::Scope,
     ) {
+        if self.focus_busy_backup() {
+            return;
+        }
         if let Some(old) = self.backup_dialog.take() {
             old.release(&self.context);
         }
@@ -71,6 +77,9 @@ impl TomatoApp {
         path: String,
         namespace: Option<String>,
     ) {
+        if self.focus_busy_backup() {
+            return;
+        }
         if let Some(old) = self.backup_dialog.take() {
             old.release(&self.context);
         }
@@ -104,6 +113,17 @@ impl TomatoApp {
             }
         }
         self.backup_dialog = Some(draft);
+    }
+    fn focus_busy_backup(&self) -> bool {
+        if let Some(draft) = self.backup_dialog.as_ref().filter(|draft| draft.running) {
+            self.context.send_viewport_cmd_to(
+                egui::ViewportId::from_hash_of(("backup-dialog", &draft.id)),
+                egui::ViewportCommand::Focus,
+            );
+            true
+        } else {
+            false
+        }
     }
     pub(super) fn backup_reply(&mut self, id: &str, job: Job, result: anyhow::Result<Output>) {
         let Some(draft) = self.backup_dialog.as_mut().filter(|draft| draft.id == id) else {
@@ -213,8 +233,7 @@ impl TomatoApp {
         }
         ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             draft.owner_rect = ui.input(|input| input.viewport().inner_rect);
-            let blocked =
-                draft.confirm_restore || draft.complete.is_some() || draft.notice.is_some();
+            let blocked = draft.modal_open();
             if blocked {
                 ui.disable();
                 if ui.input(|input| input.viewport().close_requested()) {

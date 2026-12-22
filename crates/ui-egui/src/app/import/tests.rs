@@ -97,8 +97,9 @@ fn native_import_reads_selects_commits_encrypted_file_and_shows_success() -> any
     let bridge = Bridge::new(&ctx);
     let mut app = app(&ctx, &target);
     app.read_connection_import(source.clone());
-    assert!(app.root_modal_open());
+    assert!(!app.root_modal_open());
     wait(&mut app, &ctx)?;
+    assert!(!app.root_modal_open());
     assert_eq!(
         app.import_dialog.as_ref().unwrap().selected,
         BTreeSet::from([2, 3])
@@ -109,6 +110,7 @@ fn native_import_reads_selects_commits_encrypted_file_and_shows_success() -> any
     bridge.click(&ctx, clear, |ctx| app.import_dialog(ctx));
     let submit = bridge.text("导入")?;
     bridge.click(&ctx, submit, |ctx| app.import_dialog(ctx));
+    assert!(app.root_modal_open());
     assert!(matches!(
         app.import_dialog.as_ref().unwrap().phase,
         Phase::Notice { .. }

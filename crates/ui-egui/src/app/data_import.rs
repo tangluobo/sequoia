@@ -78,6 +78,10 @@ impl Drop for Draft {
     }
 }
 impl Draft {
+    pub(super) fn confirmation_open(&self) -> bool {
+        self.confirming
+    }
+
     fn new(
         connection: Connection,
         namespace: String,

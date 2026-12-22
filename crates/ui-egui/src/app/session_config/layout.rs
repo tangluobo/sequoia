@@ -1,4 +1,4 @@
-use super::{Draft, SettingsState, SshPage, global_mode};
+use super::{Draft, SettingsState, SshPage, TomatoApp, global_mode};
 use egui::{Align, Align2, Color32, Frame, Layout, Margin, Rect, RichText, Stroke, Ui, vec2};
 
 const CANVAS: Color32 = Color32::from_rgb(248, 250, 252);
@@ -8,7 +8,7 @@ const INK: Color32 = Color32::from_rgb(30, 42, 57);
 const ACCENT: Color32 = Color32::from_rgb(37, 95, 155);
 const FIELD_WIDTH: f32 = 138.;
 
-const PAGES: [(SshPage, &str, &str); 7] = [
+const PAGES: [(SshPage, &str, &str); 8] = [
     (SshPage::General, "常规", "常规设置"),
     (SshPage::Appearance, "配色与光标", "终端外观"),
     (SshPage::Emulation, "终端仿真", "终端仿真设置"),
@@ -16,6 +16,7 @@ const PAGES: [(SshPage, &str, &str); 7] = [
     (SshPage::Keyboard, "键盘与粘贴", "按键与剪贴板"),
     (SshPage::Logon, "自动登录", "自动登录设置"),
     (SshPage::Environment, "环境变量", "SSH 环境变量"),
+    (SshPage::Ai, "AI 助手", "SSH AI 助手"),
 ];
 
 pub(super) fn window_size(draft: &Draft) -> [f32; 2] {
@@ -26,12 +27,8 @@ pub(super) fn window_size(draft: &Draft) -> [f32; 2] {
     }
 }
 
-pub(super) fn show(
-    ui: &mut Ui,
-    draft: &mut Draft,
-    global: &SettingsState,
-    runtime: Option<&tokio::runtime::Runtime>,
-) -> Option<bool> {
+pub(super) fn show(ui: &mut Ui, draft: &mut Draft, app: &TomatoApp) -> Option<bool> {
+    let global = &app.settings;
     ui.style_mut().override_font_id = Some(crate::native_dialog::font(ui.ctx(), 12.));
     ui.spacing_mut().item_spacing = vec2(10., 10.);
     ui.spacing_mut().interact_size.y = 28.;
@@ -89,7 +86,7 @@ pub(super) fn show(
                             if let Some(ssh) = &mut draft.ssh
                                 && selected != SshPage::General
                             {
-                                ssh.page(ui, global, runtime);
+                                ssh.page(ui, app);
                             } else {
                                 general(ui, draft, global);
                             }

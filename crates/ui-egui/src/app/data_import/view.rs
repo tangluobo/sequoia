@@ -371,30 +371,34 @@ pub(super) fn render(ui: &mut Ui, draft: &mut Draft) -> Option<Action> {
         action = Some(Action::Close)
     }
     if draft.confirming {
-        crate::native_dialog::placement::center_window(
-            ui.ctx(),
-            crate::native_dialog::Window::new("确认导入操作"),
-        )
-        .collapsible(false)
-        .resizable(false)
-        .show(ui.ctx(), |ui| {
-            ui.set_width(400.);
-            ui.label(format!(
-                "将对以下目标执行“{}”：",
-                draft.options.mode.label()
-            ));
-            for t in draft.targets.iter().filter(|t| t.selected) {
-                ui.label(format!("{}.{}", t.table.schema, t.table.name));
-            }
-            ui.horizontal(|ui| {
-                if ui.button("开始导入").clicked() {
-                    action = Some(Action::Confirmed)
-                }
-                if ui.button("返回").clicked() {
-                    draft.confirming = false;
-                }
-            });
-        });
+        let dialog =
+            crate::native_dialog::Modal::new(egui::Id::new("确认导入操作"), "确认导入操作")
+                .width(420.)
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(400.);
+                    ui.label(format!(
+                        "将对以下目标执行“{}”：",
+                        draft.options.mode.label()
+                    ));
+                    egui::ScrollArea::vertical()
+                        .max_height(240.)
+                        .show(ui, |ui| {
+                            for t in draft.targets.iter().filter(|t| t.selected) {
+                                ui.label(format!("{}.{}", t.table.schema, t.table.name));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.button("开始导入").clicked() {
+                            action = Some(Action::Confirmed)
+                        }
+                        if ui.button("返回").clicked() {
+                            draft.confirming = false;
+                        }
+                    });
+                });
+        if dialog.cancel_requested() {
+            draft.confirming = false;
+        }
     }
     action
 }

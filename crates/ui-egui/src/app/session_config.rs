@@ -7,6 +7,8 @@ use tomato_core::ssh_terminal::{
 mod layout;
 #[cfg(test)]
 mod tests;
+pub(super) const AI_MODEL_ID: &str = "sshAiModelId";
+
 pub(crate) struct Draft {
     tab: String,
     connection: String,
@@ -31,6 +33,7 @@ enum SshPage {
     Keyboard,
     Logon,
     Environment,
+    Ai,
 }
 
 struct SshDraft {
@@ -42,6 +45,7 @@ struct SshDraft {
     environment: environment::Environment,
     show_environment_values: bool,
     keymap: super::terminal_config::options::KeymapImport,
+    ai: super::ssh_commands::Assistant,
 }
 
 impl SshDraft {
@@ -56,16 +60,13 @@ impl SshDraft {
             environment: environment::Environment::from_connection(connection),
             show_environment_values: false,
             keymap: Default::default(),
+            ai: super::ssh_commands::Assistant::new(connection.text(AI_MODEL_ID).into()),
         }
     }
 
-    fn page(
-        &mut self,
-        ui: &mut Ui,
-        global: &SettingsState,
-        runtime: Option<&tokio::runtime::Runtime>,
-    ) {
+    fn page(&mut self, ui: &mut Ui, app: &TomatoApp) {
         use super::terminal_config::options;
+        let global = &app.settings;
         match self.page {
             SshPage::Appearance => {
                 if ui
@@ -85,7 +86,7 @@ impl SshDraft {
                     ui,
                     &mut self.options.imported_keymap,
                     &mut self.options.allow_local_key_actions,
-                    runtime,
+                    app.runtime.as_ref(),
                 );
                 ui.separator();
                 options::keyboard(ui, &mut self.options);
@@ -94,6 +95,7 @@ impl SshDraft {
             SshPage::Environment => {
                 options::environment(ui, &mut self.environment, &mut self.show_environment_values)
             }
+            SshPage::Ai => self.ai.show(ui, app, "在当前 SSH 会话执行", true),
             SshPage::General => {}
         }
     }
@@ -167,6 +169,14 @@ impl TomatoApp {
         let Some(mut draft) = self.session_config.take() else {
             return;
         };
+        if draft
+            .ssh
+            .as_ref()
+            .is_some_and(|ssh| ssh.page == SshPage::Ai)
+        {
+            self.model_catalogs
+                .discover(&self.settings, self.runtime.as_ref(), ctx);
+        }
         let mut result = None;
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of(("rdp-session", &draft.tab)),
@@ -175,7 +185,7 @@ impl TomatoApp {
                 .with_inner_size(layout::window_size(&draft))
                 .with_resizable(false),
             |ui, _| {
-                result = layout::show(ui, &mut draft, &self.settings, self.runtime.as_ref());
+                result = layout::show(ui, &mut draft, self);
                 if ui.input(|input| {
                     input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
                 }) {
@@ -186,6 +196,13 @@ impl TomatoApp {
         if result == Some(false) {
             draft.editor.release(ctx);
             return;
+        }
+        if let Some(ssh) = &mut draft.ssh
+            && let Some(command) = ssh.ai.execution()
+        {
+            let result = self.send_session_command(&draft.tab, command);
+            ssh.ai
+                .sent(result.map(|()| "命令已发送，输出见 SSH 终端".into()));
         }
         if result == Some(true) {
             if let Some(ssh) = &draft.ssh
@@ -263,6 +280,9 @@ impl Draft {
             values.push(("rdpOpenMode", value(2, serde_json::json!(self.mode))));
         }
         if let Some(ssh) = &self.ssh {
+            if ssh.ai.model_id != connection.text(AI_MODEL_ID) {
+                values.push((AI_MODEL_ID, serde_json::json!(ssh.ai.model_id)));
+            }
             let appearance = (!ssh.inherit_appearance).then_some(ssh.appearance);
             if appearance != Appearance::session_override(connection) {
                 values.push((APPEARANCE_KEY, serde_json::json!(appearance)));

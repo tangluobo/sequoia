@@ -32,16 +32,25 @@ impl Default for Preferences {
 impl Preferences {
     fn protected_bytes(&self) -> Result<Vec<u8>> {
         let mut copy = self.clone();
-        if let Some(serde_json::Value::String(key)) = copy.extra.get_mut("aiApiKey")
-            && !key.is_empty()
-            && !key.starts_with("TOMATO_ENCRYPTED:")
-        {
-            *key = format!(
-                "TOMATO_ENCRYPTED:{}",
-                crate::legacy::encrypt_text(key.as_bytes())
-            );
+        protect_model_key(copy.extra.get_mut("aiApiKey"));
+        if let Some(serde_json::Value::Array(profiles)) = copy.extra.get_mut("aiModelProfiles") {
+            for profile in profiles {
+                protect_model_key(profile.get_mut("aiApiKey"));
+            }
         }
         Ok(serde_json::to_vec_pretty(&copy)?)
+    }
+}
+
+fn protect_model_key(value: Option<&mut serde_json::Value>) {
+    if let Some(serde_json::Value::String(key)) = value
+        && !key.is_empty()
+        && !key.starts_with("TOMATO_ENCRYPTED:")
+    {
+        *key = format!(
+            "TOMATO_ENCRYPTED:{}",
+            crate::legacy::encrypt_text(key.as_bytes())
+        );
     }
 }
 pub struct PreferencesRepository {

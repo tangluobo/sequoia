@@ -104,6 +104,7 @@ pub enum Intent {
         selected_prompt: bool,
     },
     AiSqlSettings,
+    SshAi,
     StartConfigured(tomato_core::server::ServerConfig),
     ConfigureServer(tomato_core::server::ServerConfig),
     SshInspect {

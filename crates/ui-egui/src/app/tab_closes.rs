@@ -6,11 +6,9 @@ pub(super) enum Side {
     Right,
     All,
 }
-fn visible(tab: &Tab) -> bool {
-    tab.workspace_visible()
-}
 fn closable(tab: &Tab) -> bool {
-    visible(tab) && !matches!(&tab.panel,Panel::Sql{workbench,..}if workbench.browser.is_some())
+    tab.workspace_visible()
+        && !matches!(&tab.panel,Panel::Sql{workbench,..}if workbench.browser.is_some())
 }
 fn awaiting_save(tab: &Tab) -> bool {
     match &tab.panel {
@@ -31,7 +29,11 @@ impl TomatoApp {
         {
             return;
         }
-        let visible = self.tabs.iter().filter(|t| visible(t)).collect::<Vec<_>>();
+        let visible = self
+            .tabs
+            .iter()
+            .filter(|t| self.tab_filters.shows(t))
+            .collect::<Vec<_>>();
         let Some(index) = visible.iter().position(|t| t.id == anchor) else {
             return;
         };

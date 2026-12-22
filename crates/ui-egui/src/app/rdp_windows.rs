@@ -69,7 +69,7 @@ impl TomatoApp {
                 .tabs
                 .iter()
                 .rev()
-                .find(|tab| tab.workspace_visible())
+                .find(|tab| self.tab_filters.shows(tab))
                 .map(|tab| tab.id.clone());
         }
         self.bind_rdp_repaint(id);

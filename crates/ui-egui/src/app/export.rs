@@ -25,6 +25,14 @@ enum Phase {
     Error(String),
     Done(String),
 }
+impl Dialog {
+    pub(super) fn notice_open(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Warning(_) | Phase::Error(_) | Phase::Done(_)
+        )
+    }
+}
 impl Default for Dialog {
     fn default() -> Self {
         Self {

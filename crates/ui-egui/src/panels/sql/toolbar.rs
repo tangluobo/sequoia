@@ -144,11 +144,30 @@ fn selector(
     if output.lost_focus() || (output.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
         chosen = Some(text.trim_matches(|c: char| c <= ' ').to_owned());
     }
-    Popup::menu(&response).width(rect.width()).show(|ui| {
-        ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+    let anchor = ui
+        .ctx()
+        .layer_transform_to_global(response.layer_id)
+        .map_or(rect, |transform| transform * rect);
+    let popup = Popup::menu(&response).anchor(anchor).width(anchor.width());
+    popup.show(|ui| {
+        const ROW_HEIGHT: f32 = 26.;
+        const MAX_HEIGHT: f32 = 300.;
+        let scroll_style = ui.spacing().scroll;
+        let may_scroll = items.size_hint().1.is_none_or(|count| {
+            count as f32 * (ROW_HEIGHT + ui.spacing().item_spacing.y) > MAX_HEIGHT
+        });
+        let trailing_padding = if scroll_style.floating && may_scroll {
+            4. + scroll_style.bar_width + scroll_style.bar_outer_margin
+        } else {
+            4.
+        };
+        let scroll = ScrollArea::vertical()
+            .max_height(MAX_HEIGHT)
+            .auto_shrink([false, true]);
+        scroll.show(ui, |ui| {
+            let row_size = vec2(ui.available_width(), ROW_HEIGHT);
             for (label, item_icon) in items {
-                let (row, response) =
-                    ui.allocate_exact_size(vec2(rect.width() - 8., 26.), Sense::click());
+                let (row, response) = ui.allocate_exact_size(row_size, Sense::click());
                 if response.hovered() {
                     ui.painter()
                         .rect_filled(row, 0., Color32::from_rgb(216, 230, 242));
@@ -161,14 +180,26 @@ fn selector(
                         Color32::WHITE,
                     );
                 }
-                ui.painter().text(
-                    row.min + vec2(22., 6.),
-                    Align2::LEFT_TOP,
-                    &label,
-                    FontId::proportional(12.),
-                    Color32::from_gray(51),
-                );
-                if response.clicked() {
+                let origin = row.min + vec2(22., 6.);
+                let right = row.right().min(ui.clip_rect().right()) - trailing_padding;
+                let width = (right - origin.x).max(0.);
+                let label_rect = Rect::from_min_max(origin, pos2(origin.x + width, row.bottom()));
+                let line = WidgetText::from(RichText::new(&label).font(FontId::proportional(12.)))
+                    .into_galley(
+                        ui,
+                        Some(TextWrapMode::Truncate),
+                        width,
+                        FontSelection::Default,
+                    );
+                let elided = line.elided;
+                ui.painter()
+                    .with_clip_rect(label_rect.intersect(ui.clip_rect()))
+                    .galley(origin, line, Color32::from_gray(51));
+                let clicked = response.clicked();
+                if elided {
+                    response.on_hover_text(&label);
+                }
+                if clicked {
                     chosen = Some(label);
                     ui.close();
                 }
@@ -333,7 +364,7 @@ pub(super) fn render(
             action = Some(Action::Ai);
             ui.close();
         }
-        if ui.button("AI SQL 设置...").clicked() {
+        if ui.button("大模型配置...").clicked() {
             action = Some(Action::Settings);
             ui.close();
         }

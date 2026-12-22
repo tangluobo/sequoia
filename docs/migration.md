@@ -1300,7 +1300,7 @@ and validation scope. This does not claim completion of unrelated migration item
 
 ## Tomato Cloud 协作（2026-10-24）
 
-新增自建 Go 服务端、网页门户和原生 Rust 客户端，入口为主窗口顶部“云端协作”。
+新增自建 Go 服务端、网页门户和原生 Rust 客户端，入口为主窗口左侧导航栏的“云端协作”云朵图标。
 按官方 Cloud 手册对照实现连接、查询、片段、聚合管道、模型/BI 工作文件及分组同步；
 支持项目、四种成员权限、邀请、跨项目复制/移动、历史恢复、离线队列、增量通知和双版本冲突处理。
 云连接接入原连接树，云查询在原 SQL 编辑器执行并通过原保存流程保存；重复保存不变内容及保存后关闭均有回归覆盖。
@@ -1318,6 +1318,43 @@ GitHub Actions 增加三系统 Go vet/race/build 和 Rust/Go 双集成场景；�
 Windows 服务端已实际运行；Linux 程序仅完成静态交叉编译及包内字节验证。
 真实 SMTP 投递、公开 DNS/TLS 和 Docker 部署仍需目标环境验收。
 详见 [调研对照](collaboration-research.md) 和 [部署说明](../server/README.md)。
+
+## 连接工作区标签筛选
+
+连接工作区标题栏左侧提供 SSH 和数据库两枚标签页筛选图标。支持单选和多选，相邻图标同时选中时共用连续的高亮底色。取消全部筛选后重新显示所有标签页。数据库包括 SQL、MongoDB 和 Redis 标签页。筛选只改变标签页的可见性，后台会话继续运行。
+
+仅选中 SSH 时，连接工作区底部可通过多行文本域向所有已就绪的 SSH 终端标签页广播命令。回车或点击“发送”即可发送，Shift+回车换行，文本域下方显示发送状态。“平铺 SSH 终端”可切换多个实时终端与普通标签页。平铺时会话标签和关闭按钮位于各自窗格顶部，拖动标题可与另一个窗格交换位置。
+
+## 大模型配置与 SSH 助手
+
+全局设置中的“大模型配置”直接显示按服务商分组的模型列表，可在模型行设为全局默认。“添加服务商”打开模态弹窗，在同一弹窗中选择预设或自定义接口、填写 Key 并保存。程序在打开 AI 功能时用该服务商的凭据读取模型列表，本次运行内保留查询结果，也可在设置中手动刷新。SSH 助手和新开的 AI SQL 助手预选全局默认模型，快捷生成 SQL 也使用全局默认。SSH 会话可保存单独选择，AI SQL 对话框可为这次生成改选模型。兼容接口没有模型列表时可填写备用模型 ID。已有的模型配置和会话引用继续可用。
+
+| 预设 | 备用模型 ID | 服务商文档 |
+| --- | --- | --- |
+| DeepSeek | `deepseek-flash` | [DeepSeek API](https://api-docs.deepseek.com/) |
+| OpenAI（ChatGPT） | `gpt-6-luna` | [OpenAI 模型列表](https://developers.openai.com/api/docs/models) |
+| Anthropic Claude | `claude-haiku-5-5` | [Anthropic OpenAI 兼容 API](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) |
+| Google Gemini | `gemini-helium` | [Google Gemini OpenAI 兼容 API](https://aistudio.google.com/docs/openai) |
+| 通义千问（阿里云百炼） | `qwen-plus` | [阿里云百炼模型调用](https://help.aliyun.com/zh/model-studio/model-calling-in-sub-workspace) |
+| Kimi（月之暗面） | `kimi-k3.1-pro` | [Kimi API 快速开始](https://platform.kimi.com/docs/get-api-key) |
+| 智谱 GLM | `glm-5.3-flash` | [智谱开放平台快速开始](https://docs.bigmodel.cn/cn/guide/start/quick-start) |
+| 豆包（火山方舟） | `doubao-seed-2-1-pro-260915` | [火山方舟文本生成](https://docs.volcengine.com/docs/ark/text-generation?lang=en) |
+| MiniMax | `MiniMax-M3.1-Flash` | [MiniMax OpenAI 兼容 API](https://platform.minimax.cn/docs/api-reference/text-openai-api) |
+| Grok | `grok-4.7` | [Grok Chat Completions](https://docs.grok.com/developers/model-capabilities/legacy/chat-completions) |
+| Mistral | `mistral-small-latest` | [Mistral Chat Completions](https://docs.mistral.ai/inference/conversations/chat-completion) |
+| OpenRouter | `openrouter/auto` | [OpenRouter 自动路由](https://openrouter.ai/docs/guides/routing/routers/auto-router) |
+
+SSH 会话配置中的“AI 助手”可保存该会话使用的模型。常规终端状态栏和平铺窗格标题栏的“AI”按钮打开该会话专用的聊天助手，打开时高亮，再次点击关闭。仅选中标题栏 SSH 筛选时，广播区提供“AI 群发”，使用独立聊天记录与全局默认模型，可向所有已就绪的 SSH 终端发送。取消 SSH 筛选会关闭群发助手。聊天助手支持左右或上下分栏，单会话的左右和上下布局都把 SSH 状态栏放在工作区底部。聊天记录位于上方，用户消息居右，浅蓝灰色的 AI 气泡居左。输入框上方的控制栏从左到右提供布局切换、模型选择和模型设置。多行输入框边框独立于滚动内容，发送按钮位于输入框下方，回车发送需求，Shift+回车换行。发送行左侧对齐的“命令确认”可要求所有命令先预览。默认直接执行 `ls -lah`、`ps aux`、`df -h /data` 和 `du -sh /var/log` 等已识别的只读查询，终端在识别到空闲的 shell 提示符时同一行回显命令，输出之后恢复单行提示符。直接执行使用独立的 SSH 命令通道，`pwd` 和相对路径以 SSH 登录目录为基准。可能修改状态、使用重定向或无法确定的命令在聊天气泡内编辑和确认。
+
+原 AI SQL 单模型配置从 `global.json` 读取并一次性导入全局模型列表，通过原配置仓库加密保存。导入保留旧字段、其他模型和已有的全局默认项。AI SQL 的设置入口打开全局配置，生成窗口引用列表中的模型，直接生成沿用选中的模型或全局默认项。
+
+## 新建查询下拉框对齐
+
+连接与数据库列表以各自的输入框边界定位，列表外框宽度与输入框一致。长名称在可用宽度内以省略号显示，悬停可查看完整名称。列表超过显示高度时在内部滚动，文字为滚动条预留空间。界面回归覆盖带侧栏偏移时两种列表的对齐、长名称的绘制范围及点击后使用的完整数据库名称。
+
+## 普通弹窗与长任务窗口
+
+服务商设置、连接编辑、操作确认和错误提示为模态。连接导入和导出、数据导入和导出、数据传输以及备份和还原向导可在主工作区继续操作时保持打开。向导中的范围选择、覆盖确认和独立结果提示按普通确认处理。
 
 ## 数据导入向导（2026-10-24）
 

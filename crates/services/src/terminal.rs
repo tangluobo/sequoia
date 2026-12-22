@@ -1,4 +1,5 @@
 //! Terminal transport adapter: local PTY and native SSH share one UI contract.
+pub mod command_line;
 mod desktop;
 pub mod key_action;
 mod local;
@@ -25,6 +26,20 @@ pub enum Status {
     Exited,
     Failed(String),
 }
+
+pub enum Output {
+    Stream(Vec<u8>),
+    Diagnostic(Vec<u8>),
+}
+
+impl Output {
+    fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Stream(bytes) | Self::Diagnostic(bytes) => bytes,
+        }
+    }
+}
+
 pub struct Terminal {
     backend: Backend,
 }
@@ -111,15 +126,50 @@ impl Terminal {
         }
     }
     pub fn try_read(&mut self) -> Option<Vec<u8>> {
+        self.try_read_output().map(Output::into_bytes)
+    }
+    pub fn try_read_output(&mut self) -> Option<Output> {
         match &mut self.backend {
-            Backend::Local(t) => t.output.try_recv().ok(),
+            Backend::Local(t) => t.output.try_recv().ok().map(Output::Stream),
             Backend::Ssh(t) => t.output.try_recv().ok(),
-            Backend::Tn3270(t) => t.try_read(),
+            Backend::Tn3270(t) => t.try_read().map(Output::Stream),
             Backend::Files(_) => None,
         }
     }
     pub fn write(&self, text: &str) -> Result<()> {
         self.write_bytes(text.as_bytes())
+    }
+    pub fn ssh_command_ready(&self) -> bool {
+        matches!(&self.backend, Backend::Ssh(terminal)
+            if terminal.status() == Status::Ready && !terminal.logon_pending()
+                && terminal.transfer_state().upload().is_none())
+    }
+    pub fn send_ssh_command(&self, text: &str, bracketed: bool) -> Result<()> {
+        command_line::validate(text)?;
+        self.send_ssh_input(text, bracketed)
+    }
+    pub fn run_ssh_diagnostic(&self, diagnostic: command_line::Diagnostic) -> Result<()> {
+        anyhow::ensure!(self.ssh_command_ready(), "SSH 终端尚未就绪");
+        let Backend::Ssh(terminal) = &self.backend else {
+            anyhow::bail!("诊断需要 SSH 会话");
+        };
+        terminal.run_diagnostic(diagnostic)
+    }
+    pub fn send_ssh_broadcast(
+        &self,
+        batch: &command_line::Broadcast,
+        bracketed: bool,
+    ) -> Result<()> {
+        self.send_ssh_input(&batch.0, bracketed)
+    }
+    fn send_ssh_input(&self, text: &str, bracketed: bool) -> Result<()> {
+        anyhow::ensure!(self.ssh_command_ready(), "SSH 终端尚未就绪");
+        let input = if bracketed {
+            format!("\x1b[200~{text}\x1b[201~\r")
+        } else {
+            format!("{text}\r")
+        };
+        self.write(&input)
     }
     pub fn logon_pending(&self) -> bool {
         matches!(&self.backend, Backend::Ssh(terminal) if terminal.logon_pending())

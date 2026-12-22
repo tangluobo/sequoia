@@ -2,6 +2,7 @@ mod adb_config;
 #[cfg(test)]
 #[path = "../../services/tests/support/adb_peer.rs"]
 mod adb_peer;
+mod ai_models;
 mod ai_sql;
 mod backup_tree;
 mod backup_ui;
@@ -60,8 +61,11 @@ mod shell;
 mod shutdown;
 mod sql_scope;
 mod sql_tree;
+mod ssh_commands;
+mod ssh_tiles;
 mod ssh_tree;
 mod tab_closes;
+mod tab_filters;
 mod tab_strip;
 mod table_config;
 mod table_design;
@@ -218,6 +222,10 @@ pub struct TomatoApp {
     queue: TaskQueue,
     pending: HashMap<u64, Pending>,
     tabs: Vec<Tab>,
+    tab_filters: tab_filters::Filters,
+    ssh_broadcast: ssh_commands::Broadcast,
+    ssh_ai_pane: Option<Box<ssh_commands::AssistantPane>>,
+    ssh_tile_order: Vec<String>,
     closing_tabs: std::collections::VecDeque<String>,
     active: Option<String>,
     filter: String,
@@ -233,6 +241,9 @@ pub struct TomatoApp {
     table_config: Option<Box<table_config::Dialog>>,
     download_manager: std::sync::Weak<tomato_services::downloader::Manager>,
     ai_dialog: Option<ai_sql::Dialog>,
+    ai_sql_setup: Option<(String, bool)>,
+    provider_dialog: Option<ai_models::ProviderDialog>,
+    model_catalogs: ai_models::Catalogs,
     backup_dialog: Option<backup_ui::Draft>,
     data_export: Option<data_export::Draft>,
     data_import: Option<data_import::Draft>,
@@ -874,7 +885,7 @@ impl TomatoApp {
         );
         mark("connections loaded");
         let (settings, preferences_error) = match preferences.load() {
-            Ok(s) => (s, None),
+            Ok(s) => ai_models::import_preferences(&preferences, s),
             Err(e) => (
                 SettingsState::default(),
                 Some(format!("全局配置加载失败：{e:#}")),
@@ -930,6 +941,10 @@ impl TomatoApp {
             queue,
             pending: HashMap::new(),
             tabs: Vec::new(),
+            tab_filters: Default::default(),
+            ssh_broadcast: Default::default(),
+            ssh_ai_pane: None,
+            ssh_tile_order: Vec::new(),
             closing_tabs: Default::default(),
             active: None,
             filter: String::new(),
@@ -945,6 +960,9 @@ impl TomatoApp {
             table_config: None,
             download_manager: Default::default(),
             ai_dialog: None,
+            ai_sql_setup: None,
+            provider_dialog: None,
+            model_catalogs: Default::default(),
             backup_dialog: None,
             data_export: None,
             data_import: None,

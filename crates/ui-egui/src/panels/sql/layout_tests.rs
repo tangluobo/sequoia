@@ -1,6 +1,141 @@
 use super::*;
 
 #[test]
+fn new_query_dropdowns_open_under_their_fields_and_contain_long_labels() {
+    use egui::{Event, Modifiers, PointerButton, Popup, Pos2, Rect, UiBuilder, pos2, vec2};
+
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let scrollbar_width = ctx.style_of(ctx.theme()).spacing.scroll.bar_width;
+    let mut connection = tomato_core::Connection::new("SQLITE");
+    connection.name = "查询连接".into();
+    let mut long_connection = tomato_core::Connection::new("SQLITE");
+    long_connection.name = "查询测试环境的长连接名称 - 测试副本".into();
+    let long_database = "archive_查询测试数据_202602160002";
+    let catalog: Vec<_> = std::iter::once(long_connection.clone())
+        .chain((0..19).map(|index| {
+            let mut connection = tomato_core::Connection::new("SQLITE");
+            connection.name = format!("连接 {index}");
+            connection
+        }))
+        .collect();
+    let databases: Vec<_> = std::iter::once(long_database.to_owned())
+        .chain((0..19).map(|index| format!("archive_{index}")))
+        .collect();
+    let mut state = crate::tabs::sql_scope::Selectors::default();
+    let mut icons = crate::icons::Icons::default();
+    let mut frame = |events| {
+        let mut id = None;
+        let mut action = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 700.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_max(pos2(220., 60.), ui.max_rect().max)),
+                    |ui| {
+                        id = Some(ui.id());
+                        action = toolbar::render(
+                            ui,
+                            &mut state,
+                            &mut icons,
+                            toolbar::Context {
+                                connection: &connection,
+                                namespace: "main",
+                                catalog: &catalog,
+                                databases: &databases,
+                                ai_pending: false,
+                                editable: true,
+                            },
+                        );
+                    },
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (id.unwrap(), output.shapes, action)
+    };
+    let (toolbar_id, _, _) = frame(vec![]);
+    let mut previous_popup = None;
+    for (field, width, long_label) in [
+        ("sql-connection", 140., long_connection.name.as_str()),
+        ("sql-database", 120., long_database),
+    ] {
+        let arrow = ctx
+            .read_response(toolbar_id.with(field).with("arrow"))
+            .expect("dropdown arrow");
+        let pos = arrow.rect.center();
+        for pressed in [true, false] {
+            frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let (_, shapes, _) = frame(vec![]);
+        let popup_id = Popup::default_response_id(&arrow);
+        assert!(Popup::is_id_open(&ctx, popup_id), "{field}");
+        let popup = ctx
+            .memory(|memory| memory.area_rect(popup_id))
+            .expect("dropdown bounds");
+        let field_left = arrow.rect.right() - width;
+        assert!(
+            (popup.left() - field_left).abs() <= 1.
+                && (popup.right() - arrow.rect.right()).abs() <= 1.
+                && (popup.top() - arrow.rect.bottom()).abs() <= 1.,
+            "{field}: popup {popup:?}, field left {field_left}, arrow {:?}",
+            arrow.rect
+        );
+        if let Some(previous) = previous_popup {
+            assert!(!Popup::is_id_open(&ctx, previous));
+        }
+        previous_popup = Some(popup_id);
+
+        let (text, clip) = shapes
+            .iter()
+            .find_map(|painted| match &painted.shape {
+                egui::Shape::Text(text) if text.galley.job.text == long_label => {
+                    Some((text, painted.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("dropdown label");
+        assert!(text.galley.elided, "{field} should elide its long label");
+        assert!(text.pos.x + text.galley.size().x <= clip.right() + 1.);
+        // Leave room for the expanded floating scrollbar even when it is idle.
+        assert!(clip.right() <= popup.right() - scrollbar_width);
+
+        if field == "sql-database" {
+            let pos = text.pos + vec2(4., 6.);
+            let mut action = None;
+            for pressed in [true, false] {
+                let (_, _, result) = frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                action = result.or(action);
+            }
+            assert!(
+                matches!(action, Some(toolbar::Action::Database(label)) if label == long_label)
+            );
+        }
+    }
+}
+
+#[test]
 fn sql_ctrl_drag_copies_at_the_drop_caret_and_uses_editor_undo() {
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, text::CCursor, vec2};
 

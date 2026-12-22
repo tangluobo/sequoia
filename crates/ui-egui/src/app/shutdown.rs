@@ -25,6 +25,7 @@ impl TomatoApp {
         self.import_dialog = None;
         self.import_reader = None;
         self.input_share = None;
+        self.ssh_ai_pane = None;
         for tab in &self.tabs {
             if let Panel::Cloud { view, .. } = &tab.panel
                 && let Some(control) = &view.control
