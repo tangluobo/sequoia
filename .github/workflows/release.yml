@@ -1,241 +1,100 @@
-name: Release
+name: Complete Tomato v1.0.8 ARM64 release
 on:
   push:
-    tags: ['v*']
-    branches: ['codex/release/v*', 'codex/release/from-*/v*']
-  workflow_dispatch:
-    inputs:
-      release_version:
-        description: Release version matching Cargo.toml, e.g. 1.0.2
-        type: string
-        required: true
+    branches: ['codex/release/v1.0.8']
 permissions:
-  contents: read
+  actions: read
+  contents: write
 concurrency:
-  group: release-${{ github.ref }}
+  group: publish-v1.0.8
   cancel-in-progress: false
 jobs:
-  validate:
+  supplement:
     runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-      release_tag: ${{ steps.release.outputs.release_tag }}
-      source_sha: ${{ steps.release.outputs.source_sha }}
-      artifact_run: ${{ steps.release.outputs.artifact_run }}
-      notarize: ${{ steps.signing.outputs.notarize }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: tangluobo/sequoia
+      TAG: v1.0.8
+      SOURCE_SHA: b460988d7c4c3e07f568fdbcb6a53851374ad5ab
+      BUILD_RUN: '51025435143'
+      RELEASE_ID: '492679882'
     steps:
-      - uses: actions/checkout@v4
-      - name: Validate release version and source
-        id: release
+      - name: Confirm the verified tag build
         shell: bash
-        env:
-          REQUESTED_VERSION: ${{ inputs.release_version }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          retry=false
-          artifact_run=''
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            release_tag=$GITHUB_REF_NAME
-          elif [[ "$GITHUB_REF" == refs/heads/codex/release/from-*/v* ]]; then
-            retry_ref=${GITHUB_REF_NAME#codex/release/from-}
-            artifact_run=${retry_ref%%/*}
-            release_tag=${retry_ref#*/}
-            if [[ ! "$artifact_run" =~ ^[0-9]+$ ]]; then
-              echo 'Use codex/release/from-<run-id>/v<version> to reuse tag artifacts.' >&2
-              exit 1
-            fi
-            retry=true
-          elif [[ "$GITHUB_REF" == refs/heads/codex/release/v* ]]; then
-            release_tag=${GITHUB_REF_NAME#codex/release/}
-            retry=true
-          else
-            if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
-              echo "Run Release on the default branch ($DEFAULT_BRANCH)." >&2
-              exit 1
-            fi
-            release_tag="v${REQUESTED_VERSION#v}"
-          fi
-          version=${release_tag#v}
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]]; then
-            echo "Invalid release version: $version" >&2
-            exit 1
-          fi
-          source_sha=$(git rev-parse HEAD)
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            tag_ref="refs/tags/$release_tag"
-            if git ls-remote --exit-code --refs origin "$tag_ref" >/dev/null; then
-              git fetch --no-tags origin "$tag_ref"
-              source_sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" |
+            jq -e --arg tag "$TAG" --arg sha "$SOURCE_SHA" \
+              '.path == ".github/workflows/release.yml" and .event == "push" and .head_branch == $tag and .head_sha == $sha'
+          gh api "repos/$GH_REPO/actions/jobs/158163103266" |
+            jq -e '.run_id == 51025435143 and .name == "build (macos-15, aarch64-apple-darwin)" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tomato-macos-arm64
+          path: dist
+          run-id: '51025435143'
+          github-token: ${{ github.token }}
+      - name: Verify Apple Silicon archives
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/arm64-verified.txt" <<'HASHES'
+          d68c65e03cca8f87c57ba9bde563d9ac4836b93b9fcec8e7167f2cc279d36366  tomato-1.0.8-macos-arm64.dmg
+          5788aa9c06df1be38fe5944b0f1f56fda888480ecafeab7f683ac002694f3150  tomato-1.0.8-macos-arm64.tar.gz
+          50b778beb2fbaea6128bf8cee087bd0a0443ed51371969b20e5db5918ca10d0d  tomato-1.0.8-macos-arm64.zip
+          HASHES
+          sha256sum --strict --check "$RUNNER_TEMP/arm64-verified.txt"
+      - name: Supplement the existing publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/releases"
+          work=$(mktemp -d)
+          cd "$GITHUB_WORKSPACE/dist"
+          gh api "$api/tags/$TAG" > "$work/release.json"
+          jq -e --arg tag "$TAG" --arg id "$RELEASE_ID" \
+            '(.id | tostring) == $id and .tag_name == $tag and .draft == false and .immutable == false' "$work/release.json"
+          gh release download "$TAG" -p SHA256SUMS.txt -D "$work"
+          sha256sum "$work/SHA256SUMS.txt" | awk '{print "sha256:" $1}' > "$work/manifest-digest"
+          jq -er '.assets[] | select(.name == "SHA256SUMS.txt") | .digest' "$work/release.json" |
+            diff - "$work/manifest-digest"
+
+          while read -r digest file; do
+            if jq -e --arg file "$file" '.assets | any(.name == $file)' "$work/release.json" >/dev/null; then
+              jq -e --arg file "$file" --arg digest "sha256:$digest" \
+                '.assets | any(.name == $file and .state == "uploaded" and .digest == $digest)' "$work/release.json"
             else
-              status=$?
-              if [[ "$status" != 2 || "$retry" == true ]]; then
-                echo "Could not resolve existing tag $release_tag for this run." >&2
-                exit 1
-              fi
+              gh release upload "$TAG" "$file"
             fi
-          fi
-          manifest_version=$(git show "$source_sha:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')
-          locked_version=$(git show "$source_sha:Cargo.lock" | python3 -c 'import sys,tomllib; print(next((p["version"] for p in tomllib.load(sys.stdin.buffer)["package"] if p["name"] == "tomato" and "source" not in p), ""))')
-          if [[ "$version" != "$manifest_version" || "$version" != "$locked_version" ]]; then
-            echo "Expected Cargo.toml and Cargo.lock versions $version; found $manifest_version and ${locked_version:-missing}." >&2
-            exit 1
-          fi
-          if [[ -n "$artifact_run" ]]; then
-            artifact_head=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$artifact_run" | jq -er \
-              --arg tag "$release_tag" --arg sha "$source_sha" --arg repo "$GITHUB_REPOSITORY" '
-                select(.path == ".github/workflows/release.yml" and .event == "push" and
-                  .status == "completed" and .head_repository.full_name == $repo and
-                  ((.head_branch == $tag and .head_sha == $sha) or .head_branch == ("codex/release/" + $tag))) |
-                .head_sha | select(test("^[0-9a-f]{40}$"))
-              ') || {
-              echo "Run $artifact_run must be a completed Release for $release_tag at $source_sha." >&2
+          done < "$RUNNER_TEMP/arm64-verified.txt"
+          sort -u -k 2,2 "$work/SHA256SUMS.txt" "$RUNNER_TEMP/arm64-verified.txt" > "$work/SHA256SUMS-arm64-staging.txt"
+          test "$(wc -l < "$work/SHA256SUMS-arm64-staging.txt")" -eq 17
+
+          gh api "$api/$RELEASE_ID" > "$work/release.json"
+          test "$(jq '[.assets[] | select(.name | startswith("tomato-"))] | length' "$work/release.json")" -eq 17
+          while read -r digest file; do
+            jq -e --arg file "$file" --arg digest "sha256:$digest" \
+              '.assets | any(.name == $file and .state == "uploaded" and .digest == $digest)' "$work/release.json" >/dev/null
+          done < "$work/SHA256SUMS-arm64-staging.txt"
+          if ! cmp -s "$work/SHA256SUMS.txt" "$work/SHA256SUMS-arm64-staging.txt"; then
+            gh release upload "$TAG" "$work/SHA256SUMS-arm64-staging.txt"
+            gh api "$api/$RELEASE_ID" > "$work/release.json"
+            old_id=$(jq -er '.assets[] | select(.name == "SHA256SUMS.txt") | .id' "$work/release.json")
+            new_id=$(jq -er '.assets[] | select(.name == "SHA256SUMS-arm64-staging.txt") | .id' "$work/release.json")
+            gh api -X PATCH "$api/assets/$old_id" -f name=SHA256SUMS-before-arm64.txt --silent
+            if ! gh api -X PATCH "$api/assets/$new_id" -f name=SHA256SUMS.txt --silent; then
+              gh api -X PATCH "$api/assets/$old_id" -f name=SHA256SUMS.txt --silent
               exit 1
-            }
-            if [[ "$artifact_head" != "$source_sha" ]]; then
-              git fetch --no-tags --depth=2 origin "$artifact_head"
-              if [[ "$(git rev-parse "$artifact_head^1")" != "$source_sha" ]]; then
-                echo "Retry run $artifact_run must be based directly on $release_tag." >&2
-                exit 1
-              fi
             fi
+            mkdir "$work/public"
+            gh release download "$TAG" -p SHA256SUMS.txt -D "$work/public"
+            cmp "$work/public/SHA256SUMS.txt" "$work/SHA256SUMS-arm64-staging.txt"
+            gh api -X DELETE "$api/assets/$old_id" --silent
           fi
-          printf 'version=%s\nrelease_tag=%s\nsource_sha=%s\nartifact_run=%s\n' \
-            "$version" "$release_tag" "$source_sha" "$artifact_run" >> "$GITHUB_OUTPUT"
-      - name: Check macOS signing configuration
-        id: signing
-        shell: bash
-        env:
-          HAS_APPLE_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_API_PRIVATE_KEY != '' }}
-        run: |
-          printf 'notarize=%s\n' "$HAS_APPLE_SIGNING" >> "$GITHUB_OUTPUT"
-          if [[ "$HAS_APPLE_SIGNING" != true ]]; then
-            echo '::warning::Apple signing secrets are incomplete. The macOS packages will not be notarized.'
-          fi
-  build:
-    needs: validate
-    if: needs.validate.outputs.artifact_run == ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '15.0'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.validate.outputs.source_sha }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: graalvm/setup-graalvm@v1
-        with:
-          distribution: graalvm-community
-          java-version: '25'
-      - name: Build embedded native Access exporter
-        run: python scripts/build-access-export.py
-      - name: Build Windows x86 ODBC import bridge
-        if: runner.os == 'Windows'
-        run: python scripts/build-odbc32.py
-      - uses: Swatinem/rust-cache@v2
-      - uses: ilammy/setup-nasm@v1
-        if: runner.arch == 'X64'
-        with:
-          version: '3.01'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
-      - name: Import Apple Developer ID signing certificate
-        if: runner.os == 'macOS' && needs.validate.outputs.notarize == 'true'
-        env:
-          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: python3 scripts/notarize-macos.py
-      - name: Linux native dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev unixodbc-dev libkrb5-dev libclang-dev libpipewire-0.3-dev dpkg-dev rpm
-      - name: macOS ODBC driver manager
-        if: runner.os == 'macOS'
-        run: |
-          bottles=$(mktemp -d)
-          for formula in unixodbc libtool; do
-            if [[ -n "$(brew list --versions "$formula")" ]]; then
-              brew uninstall --ignore-dependencies "$formula"
-            fi
-          done
-          for formula in libtool unixodbc; do
-            brew fetch --retry --bottle-tag=arm64_sequoia "$formula"
-            cached=$(brew --cache --bottle-tag=arm64_sequoia "$formula")
-            filename=${cached##*/}
-            bottle="$bottles/${filename#*--}"
-            cp "$cached" "$bottle"
-            brew install "$bottle"
-          done
-          test -x "$(brew --prefix llvm@18)/bin/llvm-install-name-tool" || brew install llvm@18
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p tomato -p tomato-cli
-      - name: Run packaged engine self-check
-        shell: bash
-        run: ./target/${{ matrix.target }}/release/tomato-cli self-check
-      - if: runner.os == 'Windows'
-        run: cargo xtask package --target ${{ matrix.target }} --no-build --installer
-      - if: runner.os != 'Windows'
-        env:
-          MACOS_NOTARIZE: ${{ runner.os == 'macOS' && needs.validate.outputs.notarize == 'true' && '1' || '0' }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: cargo xtask package --target ${{ matrix.target }} --no-build
-      - name: Verify relocated macOS archives
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          temp=$(mktemp -d)
-          mkdir "$temp/zip" "$temp/tar"
-          ditto -x -k dist/*.zip "$temp/zip"
-          tar -xzf dist/*.tar.gz -C "$temp/tar"
-          python3 scripts/bundle-macos.py --verify "$temp/zip"/tomato-*
-          python3 scripts/bundle-macos.py --verify "$temp/tar"/tomato-*
-          python3 scripts/verify-macos-renderer.py "$temp/zip"/tomato-*
-      - name: Verify macOS notarization tickets
-        if: runner.os == 'macOS' && needs.validate.outputs.notarize == 'true'
-        shell: bash
-        run: python3 scripts/package-macos.py --verify dist/*.dmg
-      - name: Resolve package platform
-        id: package
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          platform=$(python -c 'import json, os; print(json.load(open("packaging/targets.json"))[os.environ["TARGET"]])')
-          echo "platform=$platform" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tomato-${{ steps.package.outputs.platform }}
-          if-no-files-found: error
-          path: |
-            dist/*.zip
-            dist/*.tar.gz
-            dist/*.sha256
-            dist/*-setup.exe
-            dist/*.dmg
-            dist/*.deb
-            dist/*.rpm
-      - name: Remove temporary Apple signing keychain
-        if: always() && runner.os == 'macOS'
-        shell: bash
-        env:
-          MACOS_SIGNING_KEYCHAIN: ${{ env.MACOS_SIGNING_KEYCHAIN }}
-        run: |
-          if [[ -n "$MACOS_SIGNING_KEYCHAIN" ]]; then
-            security delete-keychain "$MACOS_SIGNING_KEYCHAIN"
-          fi
+
+          jq -r .body "$work/release.json" |
+            sed 's/^> 此版本缺少以下 macOS 安装包：Apple Silicon。/> macOS 提供 Intel（x64）和 Apple Silicon（ARM64）两个版本。/' > "$work/notes.md"
+          gh release edit "$TAG" --notes-file "$work/notes.md"
+          gh api "$api/$RELEASE_ID" --jq '.assets[] | select(.name | test("macos.*\\.dmg$")) | .browser_download_url'
