@@ -123,17 +123,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -173,7 +167,20 @@ jobs:
       - name: macOS ODBC driver manager
         if: runner.os == 'macOS'
         run: |
-          brew install unixodbc libtool
+          bottles=$(mktemp -d)
+          for formula in unixodbc libtool; do
+            if [[ -n "$(brew list --versions "$formula")" ]]; then
+              brew uninstall --ignore-dependencies "$formula"
+            fi
+          done
+          for formula in libtool unixodbc; do
+            brew fetch --retry --bottle-tag=arm64_sequoia "$formula"
+            cached=$(brew --cache --bottle-tag=arm64_sequoia "$formula")
+            filename=${cached##*/}
+            bottle="$bottles/${filename#*--}"
+            cp "$cached" "$bottle"
+            brew install "$bottle"
+          done
           test -x "$(brew --prefix llvm@18)/bin/llvm-install-name-tool" || brew install llvm@18
       - run: cargo build --release --locked --target ${{ matrix.target }} -p tomato -p tomato-cli
       - name: Run packaged engine self-check
@@ -232,91 +239,3 @@ jobs:
           if [[ -n "$MACOS_SIGNING_KEYCHAIN" ]]; then
             security delete-keychain "$MACOS_SIGNING_KEYCHAIN"
           fi
-  publish:
-    needs: [validate, build]
-    if: >-
-      !cancelled() && needs.validate.result == 'success' &&
-      (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.validate.outputs.artifact_run != ''))
-    runs-on: ubuntu-24.04
-    concurrency:
-      group: publish-${{ needs.validate.outputs.release_tag }}
-      cancel-in-progress: false
-    permissions:
-      actions: read
-      contents: write
-    env:
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: tomato-*
-          path: dist
-          run-id: ${{ needs.validate.outputs.artifact_run || github.run_id }}
-          github-token: ${{ needs.validate.outputs.artifact_run != '' && github.token || '' }}
-      - name: Verify packages and aggregate checksums
-        shell: bash
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-          ARTIFACT_RUN: ${{ needs.validate.outputs.artifact_run }}
-        run: |
-          args=()
-          if [[ -n "$ARTIFACT_RUN" ]]; then
-            args+=(--allow-missing-macos)
-          fi
-          python3 scripts/prepare-release.py dist "$VERSION" "${args[@]}"
-          printf 'Verified %s assets for v%s.\n' "$(wc -l < dist/SHA256SUMS.txt)" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
-      - name: Create GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
-          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
-          MACOS_NOTARIZED: ${{ needs.validate.outputs.notarize }}
-          ARTIFACT_RUN: ${{ needs.validate.outputs.artifact_run }}
-        run: |
-          notes="$RUNNER_TEMP/release-notes.md"
-          flags=(--title "$RELEASE_TAG" --notes-file "$notes")
-          tag_ref="refs/tags/$RELEASE_TAG"
-          if tag_refs=$(git ls-remote --exit-code origin "$tag_ref" "$tag_ref^{}"); then
-            # Prefer the peeled commit of an annotated tag when both refs are returned.
-            tagged_sha=$(awk -v ref="$tag_ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { commit = $1 } END { print (commit ? commit : tag) }' <<< "$tag_refs")
-            if [[ "$tagged_sha" != "$SOURCE_SHA" ]]; then
-              echo "$RELEASE_TAG already points to a different commit." >&2
-              exit 1
-            fi
-            flags+=(--verify-tag)
-          elif [[ $? == 2 && -z "$ARTIFACT_RUN" ]]; then
-            flags+=(--target "$SOURCE_SHA")
-          else
-            echo "::error::Could not resolve $RELEASE_TAG before publishing."
-            exit 1
-          fi
-          if ! bash scripts/generate-release-notes.sh "$RELEASE_TAG" "$SOURCE_SHA" > "$notes"; then
-            echo '::warning::Could not generate release notes. Using the download link.'
-            printf '[发布与下载](%s/%s/releases/tag/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$RELEASE_TAG" > "$notes"
-          fi
-          shopt -s nullglob
-          dmgs=(dist/*.dmg)
-          if [[ ${#dmgs[@]} -lt 2 ]]; then
-            missing=()
-            [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-x64.dmg" ]] || missing+=(Intel)
-            [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-arm64.dmg" ]] || missing+=('Apple Silicon')
-            printf '\n> 此版本缺少以下 macOS 安装包：%s。\n' "$(IFS=,; echo "${missing[*]}")" >> "$notes"
-          fi
-          if [[ ${#dmgs[@]} -gt 0 ]]; then
-            if [[ -n "$ARTIFACT_RUN" ]]; then
-              printf '\n> 复用的 macOS 安装包可能未经 Apple 公证。首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
-            elif [[ "$MACOS_NOTARIZED" != true ]]; then
-              printf '\n> macOS 安装包未经 Apple 公证。仍可将 Tomato 拖入“应用程序”，首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
-            fi
-          fi
-          if ! url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe "${dmgs[@]}" dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}" 2>"$RUNNER_TEMP/release-error.txt"); then
-            cat "$RUNNER_TEMP/release-error.txt" >&2
-            detail=$(head -c 400 "$RUNNER_TEMP/release-error.txt" | tr '\r\n' ' ')
-            echo "::error::GitHub Release creation failed. $detail"
-            exit 1
-          fi
-          printf '[GitHub Release %s](%s)\n' "$RELEASE_TAG" "$url" >> "$GITHUB_STEP_SUMMARY"
