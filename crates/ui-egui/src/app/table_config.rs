@@ -115,23 +115,25 @@ impl TomatoApp {
         let Some(mut draft) = self.table_config.take() else {
             return;
         };
-        let mut open = true;
         let mut save = false;
         let mut cancel = false;
         let viewport = egui::ViewportId::from_hash_of("table-config-dialog");
         let capture = std::env::var("TOMATO_UI_PREVIEW").as_deref() == Ok("table_config")
             && std::env::var_os("TOMATO_UI_CAPTURE").is_some();
         if capture {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new("tomato-capture-viewport"), viewport));
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("tomato-capture-viewport"),
+                    egui::ViewportId::ROOT,
+                )
+            });
         }
-        ctx.show_viewport_immediate(
-            viewport,
-            egui::ViewportBuilder::default()
-                .with_title("表格配置")
-                .with_inner_size([450., 96.])
-                .with_resizable(false)
-                .with_active(!capture),
-            |ui, _| {
+        let (_, closed) = crate::native_dialog::fixed_modal(
+            ctx,
+            viewport.0,
+            "表格配置",
+            egui::vec2(450., 96.),
+            |ui| {
                 let origin = ui.max_rect().min;
                 ui.painter()
                     .rect_filled(ui.max_rect(), 0., Color32::from_gray(244));
@@ -166,7 +168,6 @@ impl TomatoApp {
                 };
                 save = crate::native_dialog::button(ui, button(280.), "确定", true).clicked();
                 cancel = crate::native_dialog::button(ui, button(365.), "取消", false).clicked();
-                open = !ui.input(|i| i.viewport().close_requested());
                 if !egui::Popup::is_any_open(ctx) {
                     save |=
                         ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -175,7 +176,7 @@ impl TomatoApp {
                 }
             },
         );
-        if (save || cancel || !open) && draft.picker.take().is_some() {
+        if (save || cancel || closed) && draft.picker.take().is_some() {
             fonts::close(ctx);
         }
         if save {
@@ -189,17 +190,14 @@ impl TomatoApp {
                     crate::table_style::sync(ctx, draft.font.clone(), true);
                     self.collaboration_personal_changed();
                     self.status = "表格配置已保存".into();
-                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
                     ctx.request_repaint();
                     return;
                 }
                 Err(error) => self.error = Some(format!("保存表格配置失败：{error:#}")),
             }
         }
-        if open && !cancel {
+        if !closed && !cancel {
             self.table_config = Some(draft);
-        } else {
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
         }
     }
 }

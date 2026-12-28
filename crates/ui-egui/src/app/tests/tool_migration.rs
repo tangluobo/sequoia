@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn image_converter_can_select_cdr_to_ai_and_show_a_file_error() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("invalid.cdr");
+    std::fs::write(&source, b"not a valid CDR")?;
+    let mut app = app(directory.path())?;
+    app.section = 1;
+    app.open_tool("image_format_converter", "图片格式转换");
+    click(&mut app, "SVG → PNG")?;
+    click(&mut app, "CDR → AI")?;
+    let Panel::Tool(tool) = &mut app.tabs[0].panel else {
+        panic!("tool")
+    };
+    assert!(tool.converter.as_ref().unwrap().format == tabs::converter::ImageFormat::CdrToAi);
+    tool.source = source.display().to_string();
+    tool.destination = directory.path().join("out").display().to_string();
+    click(&mut app, "开始转换")?;
+    let started = std::time::Instant::now();
+    while app.tabs[0].busy {
+        app.logic(&app.context.clone());
+        frame(&mut app, vec![]);
+        anyhow::ensure!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "CDR conversion did not complete"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let Panel::Tool(tool) = &app.tabs[0].panel else {
+        panic!("tool")
+    };
+    let state = tool.converter.as_ref().unwrap();
+    assert!(state.error && state.status.contains("1 个 CDR"));
+    assert!(state.details[0].contains("invalid.cdr"));
+    assert!(!directory.path().join("out/invalid.ai").exists());
+    Ok(())
+}
+
+#[test]
 fn converter_native_button_recurses_reports_partial_failures_and_preserves_the_config()
 -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -464,7 +501,7 @@ fn downloader_controls_flow(saved_connection: bool) -> anyhow::Result<()> {
         app: &mut TomatoApp,
         label: &str,
     ) -> anyhow::Result<()> {
-        let point = bridge.text(label)?;
+        let point = bridge.last_text(label)?;
         for down in [true, false] {
             render(bridge, app, vec![], press(point, down));
         }

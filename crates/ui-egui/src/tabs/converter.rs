@@ -4,9 +4,39 @@ use tomato_services::{
     commands::Command,
     tools::conversion::{Report, Request},
 };
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImageFormat {
+    #[default]
+    SvgToPng,
+    CdrToAi,
+}
+impl ImageFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SvgToPng => "SVG → PNG",
+            Self::CdrToAi => "CDR → AI",
+        }
+    }
+    pub fn input(self) -> &'static str {
+        match self {
+            Self::SvgToPng => "SVG",
+            Self::CdrToAi => "CDR",
+        }
+    }
+    pub fn output(self) -> &'static str {
+        match self {
+            Self::SvgToPng => "PNG",
+            Self::CdrToAi => "AI",
+        }
+    }
+}
+
 pub struct State {
     control: Option<Control>,
+    pub format: ImageFormat,
     pub status: String,
+    pub details: Vec<String>,
     pub error: bool,
     pub focus_source: bool,
 }
@@ -14,7 +44,9 @@ impl Default for State {
     fn default() -> Self {
         Self {
             control: None,
+            format: ImageFormat::default(),
             status: String::new(),
+            details: Vec::new(),
             error: false,
             focus_source: true,
         }
@@ -37,6 +69,7 @@ impl State {
     pub fn start(&mut self, dataset: bool, source: &str, destination: &str) -> Option<Command> {
         let source = source.trim_matches(|c: char| c <= ' ');
         let destination = destination.trim_matches(|c: char| c <= ' ');
+        self.details.clear();
         self.error = true;
         if source.is_empty() {
             self.status = if dataset {
@@ -68,10 +101,16 @@ impl State {
                     directory: destination.into(),
                 }
             } else {
-                Request::Images {
-                    source: source.into(),
-                    directory: destination.into(),
-                    width: 0,
+                match self.format {
+                    ImageFormat::SvgToPng => Request::Images {
+                        source: source.into(),
+                        directory: destination.into(),
+                        width: 0,
+                    },
+                    ImageFormat::CdrToAi => Request::CdrToAi {
+                        source: source.into(),
+                        directory: destination.into(),
+                    },
                 }
             },
             control: Some(control),
@@ -81,6 +120,7 @@ impl State {
         self.control = None;
         self.status = report.message();
         self.error = report.has_errors();
+        self.details = report.details().to_vec();
     }
     pub fn fail(&mut self, message: &str) {
         self.fail_input(&format!("转换失败：{message}"));
@@ -88,6 +128,7 @@ impl State {
     pub fn fail_input(&mut self, message: &str) {
         self.cancel();
         self.status = message.into();
+        self.details.clear();
         self.error = true;
     }
 }

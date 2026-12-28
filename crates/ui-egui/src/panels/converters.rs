@@ -1,5 +1,5 @@
 use super::*;
-use crate::icons::Icons;
+use crate::{icons::Icons, tabs::converter::ImageFormat};
 pub(super) fn render(
     ui: &mut Ui,
     tool: &mut ToolState,
@@ -7,6 +7,7 @@ pub(super) fn render(
     icons: &mut Icons,
 ) -> Option<Intent> {
     let dataset = tool.kind == "dataset_converter";
+    let state = tool.converter.get_or_insert_with(Default::default);
     super::tools::header(
         ui,
         icons,
@@ -19,10 +20,9 @@ pub(super) fn render(
         if dataset {
             "PASCAL VOC → COCO"
         } else {
-            "SVG → PNG"
+            "SVG → PNG / CDR → AI"
         },
     );
-    let state = tool.converter.get_or_insert_with(Default::default);
     let mut intent = None;
     egui::Frame::new()
         .inner_margin(egui::Margin {
@@ -34,6 +34,26 @@ pub(super) fn render(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 20.;
             section(ui, "转换类型", |ui| {
+                if !dataset {
+                    ui.add_enabled_ui(!busy && !state.running(), |ui| {
+                        ui.spacing_mut().interact_size.y = 41.;
+                        let previous = state.format;
+                        egui::ComboBox::from_id_salt("image-conversion-type")
+                            .width(ui.available_width())
+                            .selected_text(state.format.label())
+                            .show_ui(ui, |ui| {
+                                for format in [ImageFormat::SvgToPng, ImageFormat::CdrToAi] {
+                                    ui.selectable_value(&mut state.format, format, format.label());
+                                }
+                            });
+                        if previous != state.format {
+                            state.status.clear();
+                            state.details.clear();
+                            state.error = false;
+                        }
+                    });
+                    return;
+                }
                 let (rect, _) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), 41.),
                     egui::Sense::hover(),
@@ -49,16 +69,14 @@ pub(super) fn render(
                     ui,
                     rect.shrink2(egui::vec2(16., 11.)),
                     egui::Label::new(
-                        RichText::new(if dataset {
-                            "PASCAL VOC (XML) → COCO (JSON)"
-                        } else {
-                            "SVG → PNG"
-                        })
-                        .size(14.)
-                        .color(Color32::from_gray(85)),
+                        RichText::new("PASCAL VOC (XML) → COCO (JSON)")
+                            .size(14.)
+                            .color(Color32::from_gray(85)),
                     ),
                 );
             });
+            let input = state.format.input();
+            let output = state.format.output();
             section(
                 ui,
                 if dataset {
@@ -71,6 +89,7 @@ pub(super) fn render(
                         ui.spacing_mut().item_spacing.x = 8.;
                         let width =
                             (ui.available_width() - if dataset { 66. } else { 158. }).max(40.);
+                        let source_hint = format!("选择 {input} 文件或目录");
                         let response = ui.add_sized(
                             [width, 32.],
                             edit(
@@ -78,7 +97,7 @@ pub(super) fn render(
                                 if dataset {
                                     "选择包含 VOC XML 标注文件的目录"
                                 } else {
-                                    "选择 SVG 文件或目录"
+                                    &source_hint
                                 },
                             ),
                         );
@@ -98,8 +117,8 @@ pub(super) fn render(
                         if !dataset
                             && ui.add_sized([84., 31.], button("选择文件", 13.)).clicked()
                             && let Some(path) = rfd::FileDialog::new()
-                                .set_title("选择SVG文件")
-                                .add_filter("SVG文件", &["svg"])
+                                .set_title(format!("选择 {input} 文件"))
+                                .add_filter(format!("{input} 文件"), &[input.to_ascii_lowercase()])
                                 .pick_file()
                         {
                             tool.source = path.display().to_string();
@@ -107,9 +126,9 @@ pub(super) fn render(
                         if ui.add_sized([58., 31.], button("浏览", 13.)).clicked()
                             && let Some(path) = rfd::FileDialog::new()
                                 .set_title(if dataset {
-                                    "选择源数据集目录"
+                                    "选择源数据集目录".to_owned()
                                 } else {
-                                    "选择SVG文件目录"
+                                    format!("选择 {input} 文件目录")
                                 })
                                 .pick_folder()
                         {
@@ -128,6 +147,7 @@ pub(super) fn render(
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.;
+                        let output_hint = format!("选择 {output} 输出目录");
                         ui.add_sized(
                             [(ui.available_width() - 66.).max(40.), 32.],
                             edit(
@@ -135,7 +155,7 @@ pub(super) fn render(
                                 if dataset {
                                     "选择 COCO JSON 输出目录"
                                 } else {
-                                    "选择 PNG 输出目录"
+                                    &output_hint
                                 },
                             ),
                         );
@@ -167,6 +187,20 @@ pub(super) fn render(
                         .map(Intent::command);
                 }
             });
+            if !dataset && state.format == ImageFormat::CdrToAi {
+                ui.label(RichText::new("导出 Illustrator 8 格式，每页一个 AI。文字转为轮廓，位图会省略，渐变和透明度等效果可能简化。").weak());
+                if !state.details.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("cdr-conversion-details")
+                        .max_height(148.)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 4.;
+                            for detail in &state.details {
+                                ui.add(egui::Label::new(RichText::new(detail).small()).wrap());
+                            }
+                        });
+                }
+            }
         });
     intent
 }

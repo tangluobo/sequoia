@@ -492,14 +492,12 @@ impl TomatoApp {
             return;
         }
         let viewport = egui::ViewportId::from_hash_of(("data-import", &draft.id));
-        let mut builder = egui::ViewportBuilder::default()
+        let builder = egui::ViewportBuilder::default()
             .with_title("导入向导")
             .with_inner_size([680., 480.])
+            .with_taskbar(true)
             .with_resizable(false)
             .with_maximize_button(false);
-        if let Some(icon) = icon() {
-            builder = builder.with_icon(icon)
-        }
         let mut action = None;
         ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             action = view::render(ui, &mut draft);
@@ -641,20 +639,4 @@ impl TomatoApp {
             self.data_import = Some(draft);
         }
     }
-}
-fn icon() -> Option<Arc<egui::IconData>> {
-    static ICON: std::sync::OnceLock<Option<Arc<egui::IconData>>> = std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
-        let image = image::load_from_memory(include_bytes!(
-            "../../assets/images/connect/table_import.png"
-        ))
-        .ok()?
-        .into_rgba8();
-        Some(Arc::new(egui::IconData {
-            width: image.width(),
-            height: image.height(),
-            rgba: image.into_raw(),
-        }))
-    })
-    .clone()
 }

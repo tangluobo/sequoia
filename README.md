@@ -16,7 +16,7 @@ RDP 修复继续进行：900 优化候选版实连原配置“110”，用户在
 
 ## 运行
 
-下载便携包后，Windows 可直接运行包内的 `tomato.exe`。下面的 Cargo 命令用于源码工作区。
+从 [GitHub 发布页](https://github.com/tangluobo/sequoia/releases/latest) 的 Assets 下载对应平台的安装包。Windows 便携包内可直接运行 `tomato.exe`。Intel Mac 下载文件名含 `macos-x64` 的 DMG，Apple Silicon 下载 `macos-arm64` 的 DMG。下面的 Cargo 命令用于源码工作区。
 
 安装 stable Rust（至少 1.95，含 MSVC 或所在平台的 C/C++ 工具链）。
 
@@ -32,7 +32,7 @@ Linux 编译依赖：
 sudo apt-get install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libasound2-dev libudev-dev libfontconfig1-dev fonts-noto-cjk unixodbc-dev libclang-dev libpipewire-0.3-dev
 ```
 
-Windows 需要 Visual Studio C++ Build Tools，macOS 需要 Xcode Command Line Tools。中文优先加载系统字体：微软雅黑、PingFang、Noto CJK 或文泉驿。
+Windows 需要 Visual Studio C++ Build Tools，macOS 需要 Xcode Command Line Tools。中文优先加载已安装的字体。macOS 版内置 Noto Sans SC，为缺失的中文字形提供回退。
 
 Windows 也可运行 `./dev.ps1` 启动；脚本能找到用户目录下的 Cargo，无须修改系统 PATH。其他 Cargo 参数可直接跟在脚本后，例如 `./dev.ps1 test --workspace --locked`。构建临时文件放在所选 `CARGO_TARGET_DIR`（默认工程 `target`）下的 `build-temp`，退出脚本后恢复调用者的环境变量。
 

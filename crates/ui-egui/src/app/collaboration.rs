@@ -216,7 +216,7 @@ impl TomatoApp {
         let was_open = state.open;
         if state.open {
             let mut open = true;
-            crate::native_dialog::Window::new("Tomato Cloud · 云端协作")
+            crate::native_dialog::Window::non_modal("Tomato Cloud · 云端协作")
                 .id(egui::Id::new("tomato-cloud"))
                 .open(&mut open)
                 .default_size([980., 760.])

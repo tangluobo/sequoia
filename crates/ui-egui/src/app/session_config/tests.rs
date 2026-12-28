@@ -69,8 +69,12 @@ fn ssh_session_footer_stays_at_the_bottom_when_switching_to_a_long_page() -> any
     bridge.frame(&f.ctx, vec![], |ctx| f.app.session_config_dialog(ctx));
     let confirm = bridge.text("确定")?;
     let cancel = bridge.text("取消")?;
-    let height = layout::window_size(f.app.session_config.as_ref().unwrap())[1];
-    assert!(confirm.y > height - 42. && confirm.y < height - 15.);
+    let id = egui::Id::new(("rdp-session", &f.id()));
+    let area = f
+        .ctx
+        .memory(|memory| memory.area_rect(id))
+        .expect("session settings area");
+    assert!(confirm.y > area.bottom() - 42. && confirm.y < area.bottom() - 15.);
     assert!(confirm.x > cancel.x);
 
     let env = &mut f

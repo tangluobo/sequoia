@@ -46,11 +46,13 @@ fn inline_confirmation_centers_on_the_visible_part_of_the_owning_window() {
                 window = center_window(ui.ctx(), crate::native_dialog::Window::new("删除确认"))
                     .show(ui.ctx(), |ui| ui.label("确定删除？"))
                     .map(|response| response.response.rect.center());
-                center_modal(ui.ctx(), Id::new("test-center-modal"), "删除确认").show(
-                    ui.ctx(),
-                    |ui| {
-                        modal = Some(ui.label("确定删除？").rect.center());
-                    },
+                modal = Some(
+                    center_modal(ui.ctx(), Id::new("test-center-modal"), "删除确认")
+                        .show(ui.ctx(), |ui| {
+                            ui.label("确定删除？");
+                        })
+                        .rect()
+                        .center(),
                 );
             });
         }

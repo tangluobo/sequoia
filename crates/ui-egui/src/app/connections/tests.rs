@@ -1,6 +1,108 @@
 use super::*;
 
 #[test]
+fn connection_hover_uses_the_current_visible_rows_on_the_first_frame() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut app = TomatoApp::with_repository(
+        &ctx,
+        runtime,
+        ConnectionFileRepository::new(root.path().join("connections.json")),
+    );
+    app.store.connections = (0..48)
+        .map(|index| {
+            let mut connection = Connection::new("SSH");
+            connection.name = format!("Host {index}");
+            connection
+        })
+        .collect();
+    let frame = |app: &mut TomatoApp, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(240., 190.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.connection_list(ui),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let hover_rects = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == crate::theme::TREE_HOVER => {
+                    Some(rect.rect.intersect(shape.clip_rect))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = egui::pos2(95., 17.);
+    let second = first + egui::vec2(0., crate::theme::TREE_ROW_HEIGHT);
+    app.filter = "absent".into();
+    let empty = frame(&mut app, vec![egui::Event::PointerMoved(first)]);
+    assert!(hover_rects(&empty).is_empty());
+
+    app.filter.clear();
+    let revealed = frame(&mut app, vec![]);
+    let hovered = hover_rects(&revealed);
+    assert_eq!(
+        hovered.len(),
+        1,
+        "highlight the newly visible row immediately"
+    );
+    assert!(hovered[0].contains(first));
+    assert!(revealed.shapes.iter().any(|shape| matches!(
+        &shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Host 0"
+    )));
+
+    let moved = frame(&mut app, vec![egui::Event::PointerMoved(second)]);
+    let hovered = hover_rects(&moved);
+    assert_eq!(hovered.len(), 1);
+    assert!(hovered[0].contains(second) && !hovered[0].contains(first));
+
+    let mut scrolling = frame(
+        &mut app,
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -6000.),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let mut reached_end = false;
+    for _ in 0..24 {
+        let hovered = hover_rects(&scrolling);
+        assert_eq!(
+            hovered.len(),
+            1,
+            "keep the highlight under a stationary pointer"
+        );
+        assert!(hovered[0].contains(second));
+        if scrolling.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Host 47" && shape.clip_rect.contains(text.pos))
+        }) {
+            reached_end = true;
+            break;
+        }
+        scrolling = frame(&mut app, vec![]);
+    }
+    assert!(reached_end, "the test must scroll to new rows");
+    assert!(hover_rects(&frame(&mut app, vec![egui::Event::PointerGone])).is_empty());
+    Ok(())
+}
+
+#[test]
 fn long_connection_tree_keeps_a_root_menu_before_and_after_scrolling() -> anyhow::Result<()> {
     use egui::{Event, Modifiers, PointerButton};
     let directory = tempfile::tempdir()?;

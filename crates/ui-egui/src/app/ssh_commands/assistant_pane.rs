@@ -20,7 +20,6 @@ enum Target {
 pub(in crate::app) struct Pane {
     target: Target,
     layout: Layout,
-    confirm: bool,
     direct_targets: Option<Vec<String>>,
     assistant: Assistant,
     chat: Chat,
@@ -36,7 +35,6 @@ impl Pane {
         Self {
             target,
             layout,
-            confirm: false,
             direct_targets: None,
             assistant: Assistant::new(model),
             chat: Chat::default(),
@@ -179,30 +177,23 @@ impl Pane {
                     if self.toolbar(ui, app) {
                         return None;
                     }
-                    let confirm = self.confirm;
-                    let started =
-                        self.chat
-                            .composer(ui, &mut self.assistant, app, &mut self.confirm);
-                    if confirm != self.confirm {
-                        self.cancel_direct_execution();
-                    }
+                    let started = self.chat.composer(ui, &mut self.assistant, app);
                     if started {
-                        self.direct_targets = (!self.confirm && !ready.is_empty())
-                            .then(|| ready.iter().map(|tab| tab.id.clone()).collect());
+                        self.direct_targets =
+                            Some(ready.iter().map(|tab| tab.id.clone()).collect());
                     }
                     let generating = self.assistant.generating();
                     let generated = self.assistant.poll_generation();
                     if generating && !self.assistant.generating() {
                         ui.ctx().request_repaint();
                     }
-                    if generated
-                        && let Some(targets) = self.direct_targets.take()
-                        && ui.is_enabled()
-                        && !self.confirm
-                        && !self.assistant.suggestion().is_empty()
-                        && self.visible(app)
-                    {
-                        self.run_direct(app, &targets);
+                    if generated {
+                        let targets = self.direct_targets.take();
+                        let targets = targets
+                            .as_deref()
+                            .filter(|_| ui.is_enabled() && self.visible(app))
+                            .unwrap_or_default();
+                        self.run_direct(app, targets);
                     }
                     Some(generated || started)
                 })
@@ -239,15 +230,10 @@ impl Pane {
             return;
         };
         let result = send_to_targets(targets.iter().map(String::as_str), |id| {
-            let (session, _) = app
-                .tabs
-                .iter()
-                .find(|tab| tab.id == id)
-                .and_then(ssh_shell)
-                .ok_or_else(|| anyhow::anyhow!("SSH 会话已关闭或离开命令界面"))?;
-            session.run_ssh_diagnostic(diagnostic.clone())
+            app.send_session_diagnostic(id, diagnostic.clone())
         });
-        self.record_execution(result);
+        self.chat.remember_command(command.to_owned());
+        self.assistant.finish_diagnostic(result);
     }
 
     fn record_execution(&mut self, result: anyhow::Result<String>) {

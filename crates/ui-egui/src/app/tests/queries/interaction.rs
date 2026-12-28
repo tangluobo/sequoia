@@ -43,11 +43,9 @@ fn closing_native_query_name_prompt_releases_its_history_and_reopening_starts_cl
         undo.add_undo_owned((cursor, "previous-name".repeat(1024)));
         state.set_undoer(undo);
         state.store(&ctx, id);
-        bridge.close_viewport(
-            &ctx,
-            egui::ViewportId::from_hash_of("named-query-dialog"),
-            |ctx| app.query_dialog(ctx),
-        );
+        bridge.frame(&ctx, vec![key(egui::Key::Escape, false)], |ctx| {
+            app.query_dialog(ctx)
+        });
         assert!(app.queries.dialog.is_none());
         assert!(TextEditState::load(&ctx, id).is_none());
         assert!(TextEditState::load(&ctx, other).is_some());

@@ -36,6 +36,7 @@ fn dialogs_use_a_separate_viewport_and_keep_the_position_after_crossing_monitors
         assert_ne!(viewport.ids.this, ViewportId::ROOT);
         assert_eq!(viewport.ids.parent, ViewportId::ROOT);
         assert_eq!(viewport.builder.close_button, Some(true));
+        assert_eq!(viewport.builder.taskbar, Some(true));
         let (bounds, close) = {
             let mut renderer = renderer.borrow_mut();
             renderer.id = Some(viewport.ids.this);
@@ -97,7 +98,7 @@ fn dialogs_use_a_separate_viewport_and_keep_the_position_after_crossing_monitors
             }
         }
         let mut output = ctx.run_ui(input, |ui| {
-            Window::new("编辑")
+            Window::non_modal("编辑")
                 .open(&mut open)
                 .default_size([400., 200.])
                 .show(ui.ctx(), |ui| {

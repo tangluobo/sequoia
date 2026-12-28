@@ -562,20 +562,16 @@ impl TomatoApp {
         };
         let mut closed = false;
         let icons = &mut self.icons;
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("cloud-instance-properties"),
-            egui::ViewportBuilder::default()
-                .with_title(&properties.title)
-                .with_inner_size([560., 520.])
-                .with_resizable(false),
-            |ctx, _| {
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    closed = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                }
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(12))
-                    .show(ctx, |ui| {
+        let (_, cancelled) = crate::native_dialog::fixed_modal(
+            ctx,
+            egui::Id::new("cloud-instance-properties"),
+            &properties.title,
+            egui::vec2(560., 520.),
+            |ui| {
+                egui::Frame::new()
+                    .fill(Color32::WHITE)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
                         ui.label(RichText::new("实例属性").strong().size(15.));
                         ui.separator();
                         egui::ScrollArea::vertical()
@@ -624,7 +620,7 @@ impl TomatoApp {
                     });
             },
         );
-        if closed {
+        if closed || cancelled {
             self.instance_properties = None;
         }
     }

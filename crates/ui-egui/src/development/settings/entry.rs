@@ -177,12 +177,8 @@ pub(super) fn dialogs(
     } else {
         vec2(508., 203.)
     };
-    let center = draft
-        .focus_entry
-        .then(|| ctx.input(|i| i.viewport().outer_rect))
-        .flatten();
     let mut action = None;
-    let dismissed = super::native(ctx, "development-runtime-edit", title, size, center, |ui| {
+    let dismissed = super::native(ctx, "development-runtime-edit", title, size, |ui| {
         if busy || draft.warning.is_some() {
             ui.disable();
             ui.set_opacity(1.);

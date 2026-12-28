@@ -1,7 +1,7 @@
 //! Java DialogPositionUtil: owner display's work-area center, then native-size correction.
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportBuilder, ViewportId};
 
-fn visible_window_area(ctx: &Context) -> Rect {
+pub(super) fn visible_window_area(ctx: &Context) -> Rect {
     let content = ctx.content_rect();
     let scale = ctx.pixels_per_point();
     let visible = ctx.input(|input| {
@@ -25,10 +25,9 @@ pub(crate) fn center_window<'open>(
 }
 
 pub(crate) fn center_modal(ctx: &Context, id: Id, title: impl Into<String>) -> super::Modal {
-    let offset = visible_window_area(ctx).center() - ctx.content_rect().center();
     let embedded = egui::Modal::new(id)
-        .area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, offset));
-    super::Modal::with_embedded(id, title, embedded)
+        .area(egui::Modal::default_area(id).constrain_to(visible_window_area(ctx)));
+    super::Modal::with_embedded(title, embedded)
 }
 
 #[derive(Clone, Copy)]

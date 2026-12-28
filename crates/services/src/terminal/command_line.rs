@@ -18,92 +18,8 @@ pub fn validate(command: &str) -> Result<()> {
     Ok(())
 }
 
-/// A read-only host diagnostic suitable for execution on a separate SSH channel.
-#[derive(Clone)]
-pub struct Diagnostic(String);
-
-impl Diagnostic {
-    pub fn from_command(command: &str) -> Option<Self> {
-        validate(command).ok()?;
-        let mut words = command.split_ascii_whitespace();
-        let (short, long, paths): (&str, &[&str], bool) = match words.next()? {
-            "ls" => (
-                "aAbCdFghHilLmnopqQrRsStUvx1",
-                &[
-                    "all",
-                    "almost-all",
-                    "human-readable",
-                    "directory",
-                    "reverse",
-                ],
-                true,
-            ),
-            "pwd" => ("LP", &["logical", "physical"], false),
-            "df" => (
-                "ahHiTkPm",
-                &["all", "human-readable", "si", "inodes", "print-type"],
-                true,
-            ),
-            "du" => (
-                "achkLmsSx",
-                &[
-                    "all",
-                    "human-readable",
-                    "summarize",
-                    "total",
-                    "one-file-system",
-                ],
-                true,
-            ),
-            "ps" if matches!(words.clone().next(), Some("aux" | "ax" | "axu" | "auxww")) => {
-                return (words.count() == 1).then(|| Self(command.into()));
-            }
-            "ps" => ("aAefFlwx", &[], false),
-            "date" => ("uR", &["utc", "universal", "rfc-email", "iso-8601"], false),
-            "free" => ("bhkmgltw", &["human", "wide", "total"], false),
-            "hostname" | "whoami" => ("", &[], false),
-            "id" => ("Ggnru", &["user", "group", "groups", "name", "real"], false),
-            "lsblk" => (
-                "abdfilmnprst",
-                &["all", "bytes", "fs", "list", "nodeps", "paths"],
-                false,
-            ),
-            "uname" => (
-                "amnpsrvio",
-                &["all", "kernel-name", "kernel-release", "machine"],
-                false,
-            ),
-            "uptime" => ("ps", &["pretty", "since"], false),
-            _ => return None,
-        };
-        let mut options = true;
-        for word in words {
-            if options && word == "--" && paths {
-                options = false;
-            } else if options && let Some(option) = word.strip_prefix('-') {
-                let approved = if let Some(flag) = option.strip_prefix('-') {
-                    long.contains(&flag)
-                } else {
-                    !option.is_empty() && option.chars().all(|flag| short.contains(flag))
-                };
-                if !approved {
-                    return None;
-                }
-            } else if !paths
-                || !word
-                    .chars()
-                    .all(|ch| ch.is_alphanumeric() || "/._-+".contains(ch))
-            {
-                return None;
-            }
-        }
-        Some(Self(command.into()))
-    }
-
-    pub(super) fn command(&self) -> &str {
-        &self.0
-    }
-}
+mod diagnostic;
+pub use diagnostic::Diagnostic;
 
 pub struct Broadcast(pub(super) String);
 
@@ -131,7 +47,7 @@ pub async fn suggest(settings: Settings, prompt: String) -> Result<String> {
         !prompt.trim().is_empty() && prompt.len() <= MAX_BYTES,
         "需求为空或超过 8 KiB"
     );
-    let system = "你是 SSH 终端管理助手。根据用户需求生成一行 POSIX shell 命令。只返回命令本身，禁止调用工具、远程执行和连续操作。只读查询优先使用工具自身的选项，避免不必要的管道和命令组合。用户明确指定绝对路径时应保留。仅协助日常管理、排障和维护，拒绝生成入侵、漏洞利用或绕过安全控制的指令。";
+    let system = "你是 SSH 终端管理助手。根据用户需求生成一行 POSIX shell 命令。只返回命令本身，禁止调用工具、远程执行和连续操作。只读查询优先使用工具自身的查询选项和有限输出，例如 du -h -d 1 .、ps -eo pid,comm,%mem --sort=-%mem、docker logs --tail 100、journalctl -n 100 --no-pager。需要筛选时可用只读管道。避免提权、写文件、重定向和运行脚本。用户明确指定绝对路径时应保留。仅协助日常管理、排障和维护，拒绝生成入侵、漏洞利用或绕过安全控制的指令。";
     let content = crate::ai_sql::completion(settings, system.into(), prompt).await?;
     parse_suggestion(&content)
 }
@@ -175,16 +91,49 @@ mod tests {
             "ls -lah",
             "ls -l /var/log /数据",
             "ls -l -- -notes",
+            "ls /var/log/*.log",
+            "ls -lah ~/Downloads",
             "du -sh .",
+            "du -sh * | sort -hr",
+            "du -h --max-depth=1 /data | sort -hr | head",
+            "du -sh * 2>/dev/null | sort -hr",
+            "cd /var/log && du -sh * | sort -hr",
             "pwd",
             "ps aux",
             "ps -ef",
+            "ps -eo pid,comm,%mem --sort=-%mem | head -5",
             "date -u",
             "free -h",
             "lsblk -f",
             "uname -a",
             "uptime -p",
             "whoami",
+            "ps aux --sort=pid",
+            "cat '/var/log/application status.log'",
+            "ls -l | head -n 10",
+            "pwd && ls -lh; uptime || true",
+            "/usr/bin/ls -lh '/var/log' && /bin/df -h",
+            "tail -50 /var/log/server.log | grep -i 'error'",
+            "journalctl -u nginx -n 30 --no-pager",
+            "journalctl -xeu nginx --no-pager",
+            "systemctl status nginx --no-pager",
+            "systemctl --type=service list-units --all",
+            "ip -br address show",
+            "find /var/log -maxdepth 2 -name '*.log' -print",
+            r"find . -type f -printf '%s %p\n' | sort -nr | head",
+            r#"find . -type f -printf "%s %p\n" | sort -nr | head"#,
+            r"find ./logs/*.log \( -mtime -7 -o -size +10M \) -print",
+            r"df -h | awk '{print $1, $NF}'",
+            r"awk -F: '{print $1}' /etc/group",
+            "sed -n '3,20p' /var/log/server.log",
+            "docker ps -a; docker logs --tail 50 nginx",
+            "kubectl get pods -A -o wide",
+            "git log -5 --oneline",
+            "git diff --no-ext-diff --no-textconv --stat",
+            "top -bn1 -o %MEM | head -n 15",
+            "findmnt -T /var/log",
+            "netstat -tulnp",
+            "nvidia-smi --query-gpu=name,memory.used --format=csv",
         ] {
             assert_eq!(
                 Diagnostic::from_command(input)
@@ -202,17 +151,45 @@ mod tests {
             "date 01010000",
             "hostname other-host",
             "df -h --unknown",
-            "ps aux --sort=pid",
             "du --files0-from=-",
-            "ls && date",
-            "ls /var/log/*",
+            "ls && hostname other-host",
+            "ls || hostname other-host",
+            "du -sh *; sort -o report /var/log/server.log",
+            "ls & date",
+            "cd /var/log",
+            "l* -l",
+            "find * -print",
+            "find . | head -n 10 *",
             "ls $(pwd)",
-            "ls -l | head",
-            "uptime; date",
+            "uptime; date --set=2000-01-01",
             "uptime > report",
+            "uptime 2>/dev/null-fake",
             "date\nwhoami",
             "ls\t-l",
-            "printf hello",
+            "find /var/log -delete",
+            "find . -type f -printf",
+            r"find . -type f -printf '%s %p\n' -fprint report",
+            r"find . -type f -fprintf report '%s %p\n'",
+            "cat /var/log/server.log | tee report",
+            "tail -f /var/log/server.log",
+            "systemctl restart nginx",
+            "journalctl --vacuum-time=1d",
+            r#"awk '{print $1 > "report"}' /var/log/server.log"#,
+            "sed -i 's/old/new/' report",
+            "sed -n '1w report' report",
+            "docker restart nginx",
+            "docker logs --follow nginx",
+            "kubectl delete pod fixture",
+            "kubectl get pods -w",
+            "git status && git checkout other",
+            "git diff --output=report",
+            "git diff -- --no-ext-diff --no-textconv",
+            "git branch fixture -- --list",
+            "nvidia-smi -pl 150",
+            "uniq -- -input -output",
+            "sort -o report /var/log/server.log",
+            "printf -v changed hello",
+            "cat \"$(pwd)\"",
         ] {
             assert!(Diagnostic::from_command(input).is_none(), "{input}");
         }

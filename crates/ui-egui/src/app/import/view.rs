@@ -23,6 +23,7 @@ pub(super) fn render(
         }
         let builder = egui::ViewportBuilder::default()
             .with_title("导入连接")
+            .with_taskbar(true)
             .with_inner_size([580., 500.])
             .with_min_inner_size([560., 430.])
             .with_active(!capture);

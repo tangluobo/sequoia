@@ -25,49 +25,42 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, icons: &mut Icons)
         let mut accepted = false;
         let mut cancel = false;
         let mut save = false;
-        let dismissed = dialog(
-            ctx,
-            "development-confirm",
-            title,
-            vec2(480., 190.),
-            false,
-            |ui| {
-                match &confirm {
-                    Confirm::Navigate(_) => {
-                        ui.label("文件有未保存的修改，是否保存？");
-                    }
-                    Confirm::Rollback(files) => {
-                        ui.label(format!(
-                            "确定回滚选中的 {} 个文件吗？未添加的文件将被删除，此操作不可撤销。",
-                            files.len()
-                        ));
-                    }
-                    Confirm::Push => {
-                        ui.label("远程仓库：");
-                        ui.text_edit_singleline(&mut state.push_remote);
-                        ui.label("分支：");
-                        ui.text_edit_singleline(&mut state.push_branch);
-                        ui.label(format!(
-                            "提交并推送 {} 个选中文件",
-                            state.selected_changes.len()
-                        ));
-                    }
+        let dismissed = dialog(ctx, "development-confirm", title, vec2(480., 190.), |ui| {
+            match &confirm {
+                Confirm::Navigate(_) => {
+                    ui.label("文件有未保存的修改，是否保存？");
                 }
-                ui.horizontal(|ui| {
-                    if matches!(confirm, Confirm::Navigate(_)) {
-                        save = ui.button("保存").clicked();
-                    }
-                    accepted = ui
-                        .button(if matches!(confirm, Confirm::Navigate(_)) {
-                            "不保存"
-                        } else {
-                            "确定"
-                        })
-                        .clicked();
-                    cancel = ui.button("取消").clicked();
-                });
-            },
-        );
+                Confirm::Rollback(files) => {
+                    ui.label(format!(
+                        "确定回滚选中的 {} 个文件吗？未添加的文件将被删除，此操作不可撤销。",
+                        files.len()
+                    ));
+                }
+                Confirm::Push => {
+                    ui.label("远程仓库：");
+                    ui.text_edit_singleline(&mut state.push_remote);
+                    ui.label("分支：");
+                    ui.text_edit_singleline(&mut state.push_branch);
+                    ui.label(format!(
+                        "提交并推送 {} 个选中文件",
+                        state.selected_changes.len()
+                    ));
+                }
+            }
+            ui.horizontal(|ui| {
+                if matches!(confirm, Confirm::Navigate(_)) {
+                    save = ui.button("保存").clicked();
+                }
+                accepted = ui
+                    .button(if matches!(confirm, Confirm::Navigate(_)) {
+                        "不保存"
+                    } else {
+                        "确定"
+                    })
+                    .clicked();
+                cancel = ui.button("取消").clicked();
+            });
+        });
         cancel |= dismissed;
         if save {
             if let Confirm::Navigate(next) = confirm {
@@ -103,7 +96,6 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, icons: &mut Icons)
             "development-error",
             "操作失败",
             vec2(480., 160.),
-            false,
             |ui| {
                 ui.label(&error);
                 close = ui.button("确定").clicked();
@@ -120,7 +112,6 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, icons: &mut Icons)
             "development-notice",
             "操作完成",
             vec2(480., 160.),
-            false,
             |ui| {
                 ui.label(&notice);
                 close = ui.button("确定").clicked();
@@ -137,18 +128,10 @@ fn dialog(
     key: &str,
     title: &str,
     size: egui::Vec2,
-    resizable: bool,
-    mut body: impl FnMut(&mut Ui),
+    body: impl FnOnce(&mut Ui),
 ) -> bool {
-    let mut dismissed = false;
-    ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of(key),
-        egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(size)
-            .with_resizable(resizable)
-            .with_taskbar(false),
-        |ui, _| {
+    let (_, dismissed) =
+        crate::native_dialog::fixed_modal(ctx, egui::Id::new(key), title, size, |ui| {
             egui::Frame::new()
                 .fill(egui::Color32::WHITE)
                 .inner_margin(16)
@@ -156,12 +139,7 @@ fn dialog(
                     ui.spacing_mut().item_spacing = vec2(8., 10.);
                     body(ui);
                 });
-            if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                dismissed = true;
-            }
-        },
-    );
+        });
     dismissed
 }
 fn native(
@@ -169,27 +147,13 @@ fn native(
     key: &str,
     title: &str,
     size: egui::Vec2,
-    owner: Option<egui::Rect>,
-    mut body: impl FnMut(&mut Ui),
+    body: impl FnOnce(&mut Ui),
 ) -> bool {
-    let mut dismissed = false;
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title(title)
-        .with_inner_size(size)
-        .with_resizable(false)
-        .with_taskbar(false);
-    if let Some(owner) = owner {
-        builder = builder.with_position(owner.center() - size * 0.5);
-    }
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), builder, |ui, _| {
-        ui.painter()
-            .rect_filled(ui.max_rect(), 0, egui::Color32::from_gray(244));
-        body(ui);
-        if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            dismissed = true;
-        }
-    });
+    let (_, dismissed) =
+        crate::native_dialog::fixed_modal(ctx, egui::Id::new(key), title, size, |ui| {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0, egui::Color32::from_gray(244));
+            body(ui);
+        });
     dismissed
 }

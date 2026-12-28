@@ -41,19 +41,12 @@ pub(super) fn render(
     }
     let name = draft.name.as_mut()?;
     let size = vec2(218., 154.);
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title("新建表")
-        .with_inner_size(size)
-        .with_resizable(false);
-    if name.focus
-        && let Some(rect) = ctx.input(|i| i.viewport().inner_rect)
-    {
-        builder = builder.with_position(rect.center() - size / 2.);
-    }
-    let answer = ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of("table-design-name"),
-        builder,
-        |ui, _| {
+    let (answer, dismissed) = native_dialog::fixed_modal(
+        ctx,
+        egui::Id::new("table-design-name"),
+        "新建表",
+        size,
+        |ui| {
             let origin = ui.max_rect().min;
             let at = |x, y, w, h| Rect::from_min_size(origin + vec2(x, y), vec2(w, h));
             ui.painter()
@@ -107,12 +100,10 @@ pub(super) fn render(
             );
             let ok = native_dialog::button(ui, at(48., 121., 75., 23.), "确定", true);
             let cancel = native_dialog::button(ui, at(133., 121., 75., 23.), "取消", false);
-            let canceled = cancel.clicked()
-                || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested());
+            let canceled = cancel.clicked();
             let accepted =
                 !canceled && (ok.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if accepted || canceled {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 Some(accepted)
             } else {
@@ -120,7 +111,7 @@ pub(super) fn render(
             }
         },
     );
-    if let Some(accepted) = answer {
+    if let Some(accepted) = if dismissed { Some(false) } else { answer } {
         let name = draft.name.take().unwrap();
         name.editor.release(ctx);
         if accepted {

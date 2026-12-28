@@ -57,6 +57,11 @@ enum Action {
         #[arg(long, default_value_t = 0)]
         width: u32,
     },
+    /// 将 CDR 文件或目录中的 CDR 导出为 Illustrator 8 AI
+    ConvertCdr {
+        source: PathBuf,
+        destination: PathBuf,
+    },
     ConvertDataset {
         source: PathBuf,
         destination: PathBuf,
@@ -181,6 +186,16 @@ async fn main() -> Result<()> {
             source,
             destination,
             width,
+        },
+        Action::ConvertCdr {
+            source,
+            destination,
+        } => Command::ConvertTool {
+            request: tomato_services::tools::conversion::Request::CdrToAi {
+                source,
+                directory: destination,
+            },
+            control: None,
         },
         Action::ConvertDataset {
             source,

@@ -251,6 +251,47 @@ async fn output(terminal: &mut RemoteTerminal, expected: &[u8]) -> Result<()> {
     .await?
 }
 #[tokio::test]
+async fn rapid_enter_keys_are_echoed_in_order_on_the_interactive_channel() -> Result<()> {
+    let fixture = Fixture::new(None).await?;
+    let directory = tempfile::tempdir()?;
+    let mut terminal = RemoteTerminal::start(
+        &tokio::runtime::Handle::current(),
+        fixture.connection(),
+        directory.path().join("known_hosts"),
+    )?;
+    ready(&terminal).await?;
+    output(&mut terminal, b"fixture").await?;
+
+    let notification = Arc::new(tokio::sync::Notify::new());
+    terminal.on_output({
+        let notification = notification.clone();
+        move || notification.notify_one()
+    });
+    const COUNT: usize = 24;
+    const TAIL: &str = "after-enter";
+    tokio::time::timeout(Duration::from_secs(1), async {
+        for _ in 0..COUNT {
+            terminal.write("\r")?;
+            tokio::task::yield_now().await;
+        }
+        terminal.write(TAIL)?;
+        let mut echo = Vec::new();
+        loop {
+            while let Some(bytes) = terminal.try_read() {
+                echo.extend(bytes);
+            }
+            if echo.ends_with(TAIL.as_bytes()) {
+                assert_eq!(&echo[..echo.len() - TAIL.len()], &[b'\r'; COUNT]);
+                return Ok::<_, anyhow::Error>(());
+            }
+            notification.notified().await;
+        }
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_shell_reconnect_uses_current_pty_size_and_later_resizes() -> Result<()> {
     let mut fixture = Fixture::new(None).await?;
     let dir = tempfile::tempdir()?;

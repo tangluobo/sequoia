@@ -95,131 +95,124 @@ pub(crate) fn show(
     mut observe: impl FnMut(&egui::Ui, &[Rect]),
 ) -> Option<Answer> {
     let metrics = metrics(ctx, &message);
-    let builder = egui::ViewportBuilder::default()
-        .with_title(message.title)
-        .with_inner_size([metrics.width, metrics.height])
-        .with_resizable(false)
-        .with_taskbar(false)
-        .with_active(message.active);
-    let builder = super::placement::prepare(
-        ctx,
-        message.id,
-        builder,
-        *focus,
-        message.owner,
-        egui::vec2(metrics.width, metrics.height),
-    );
     let mut answer = None;
-    ctx.show_viewport_immediate(message.id, builder, |ui, _| {
-        super::placement::correct(ui, message.id);
-        let origin = ui.max_rect().min;
-        let at = |x, y, w, h| Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h));
-        ui.painter()
-            .rect_filled(ui.max_rect(), 0, Color32::from_gray(244));
-        if metrics.header > 0. {
-            gradient(
-                ui,
-                at(0., 0., metrics.width, metrics.header),
-                Color32::from_gray(244),
-                Color32::from_gray(249),
-            );
-            ui.painter().line_segment(
-                [
-                    origin + egui::vec2(0., metrics.header - 0.5),
-                    origin + egui::vec2(metrics.width, metrics.header - 0.5),
-                ],
-                egui::Stroke::new(1., Color32::from_gray(200)),
-            );
-            icons.paint(
-                ui,
-                message.kind.asset(),
-                at(metrics.width - 58., 10., 48., 48.),
-            );
+    let (_, cancelled) = super::fixed_modal(
+        ctx,
+        message.id.0,
+        message.title,
+        egui::vec2(metrics.width, metrics.height),
+        |ui| {
+            let origin = ui.max_rect().min;
+            let at = |x, y, w, h| Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h));
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0, Color32::from_gray(244));
+            if metrics.header > 0. {
+                gradient(
+                    ui,
+                    at(0., 0., metrics.width, metrics.header),
+                    Color32::from_gray(244),
+                    Color32::from_gray(249),
+                );
+                ui.painter().line_segment(
+                    [
+                        origin + egui::vec2(0., metrics.header - 0.5),
+                        origin + egui::vec2(metrics.width, metrics.header - 0.5),
+                    ],
+                    egui::Stroke::new(1., Color32::from_gray(200)),
+                );
+                icons.paint(
+                    ui,
+                    message.kind.asset(),
+                    at(metrics.width - 58., 10., 48., 48.),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(at(10., 10., 282., metrics.header - 20.))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(message.header.unwrap_or_default())
+                                    .font(font(ctx, 14.))
+                                    .color(Color32::BLACK),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+            } else {
+                icons.paint(ui, message.kind.asset(), at(10., 10., 48., 48.));
+            }
+            let x = if metrics.header > 0. { 10. } else { 68. };
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(at(10., 10., 282., metrics.header - 20.))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    // System 12's glyph baseline is one pixel above ab_glyph's.
+                    .max_rect(at(x, metrics.header + 15., 340., metrics.body - 15.))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
                 |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(message.header.unwrap_or_default())
-                                .font(font(ctx, 14.))
+                            egui::RichText::new(message.content)
+                                .font(font(ctx, 12.))
+                                .line_height(Some(15.))
                                 .color(Color32::BLACK),
                         )
                         .wrap(),
                     );
                 },
             );
-        } else {
-            icons.paint(ui, message.kind.asset(), at(10., 10., 48., 48.));
-        }
-        let x = if metrics.header > 0. { 10. } else { 68. };
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                // System 12's glyph baseline is one pixel above ab_glyph's.
-                .max_rect(at(x, metrics.header + 15., 340., metrics.body - 15.))
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-            |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(message.content)
-                            .font(font(ctx, 12.))
-                            .line_height(Some(15.))
-                            .color(Color32::BLACK),
-                    )
-                    .wrap(),
-                );
-            },
-        );
-        let count = message.buttons.len();
-        let initial_focus = message
-            .buttons
-            .iter()
-            .position(|button| button.role.default())
-            .or((count > 0).then_some(0));
-        let mut rects = Vec::with_capacity(count);
-        for (index, spec) in message.buttons.iter().enumerate() {
-            let x = if count == 2 && index == 0 && spec.role.custom() {
-                (metrics.width - 160.) / 2.
-            } else {
-                metrics.width - 10. - count as f32 * 75. - count.saturating_sub(1) as f32 * 10.
-                    + index as f32 * 85.
-            };
-            let rect = at(x, metrics.height - 33., 75., 23.);
-            rects.push(rect);
-            let response = button(ui, rect, spec.label, spec.role.default());
-            if *focus && initial_focus == Some(index) {
-                response.request_focus();
-            }
-            if response.clicked()
-                || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
-            {
-                answer = Some(Answer::Button(index));
-            }
-        }
-        *focus = false;
-        if ui.input(|input| input.key_pressed(egui::Key::Enter))
-            && answer.is_none()
-            && let Some(index) = message
+            let count = message.buttons.len();
+            let initial_focus = message
                 .buttons
                 .iter()
                 .position(|button| button.role.default())
-        {
-            answer = Some(Answer::Button(index));
-        }
-        if ui.input(|input| {
-            input.key_pressed(egui::Key::Escape) || input.viewport().close_requested()
-        }) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            answer = Some(
-                message
+                .or((count > 0).then_some(0));
+            let mut rects = Vec::with_capacity(count);
+            for (index, spec) in message.buttons.iter().enumerate() {
+                let x = if count == 2 && index == 0 && spec.role.custom() {
+                    (metrics.width - 160.) / 2.
+                } else {
+                    metrics.width - 10. - count as f32 * 75. - count.saturating_sub(1) as f32 * 10.
+                        + index as f32 * 85.
+                };
+                let rect = at(x, metrics.height - 33., 75., 23.);
+                rects.push(rect);
+                let response = button(ui, rect, spec.label, spec.role.default());
+                if *focus
+                    && initial_focus == Some(index)
+                    && (message.active
+                        || message.owner.is_none()
+                        || ui.input(|input| input.focused))
+                {
+                    response.request_focus();
+                }
+                if response.clicked()
+                    || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                {
+                    answer = Some(Answer::Button(index));
+                }
+            }
+            *focus = false;
+            if ui.input(|input| input.key_pressed(egui::Key::Enter))
+                && answer.is_none()
+                && let Some(index) = message
                     .buttons
                     .iter()
-                    .position(|button| button.role.cancel())
-                    .map_or(Answer::Closed, Answer::Button),
-            );
-        }
-        observe(ui, &rects);
-    });
+                    .position(|button| button.role.default())
+            {
+                answer = Some(Answer::Button(index));
+            }
+            observe(ui, &rects);
+        },
+    );
+    if cancelled {
+        return Some(
+            message
+                .buttons
+                .iter()
+                .position(|button| button.role.cancel())
+                .map_or(Answer::Closed, Answer::Button),
+        );
+    }
     answer
 }

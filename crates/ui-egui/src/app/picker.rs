@@ -15,6 +15,7 @@ impl TomatoApp {
             .open(&mut open)
             .default_size([780.0, 800.0])
             .min_size([560.0, 520.0])
+            .vscroll(true)
             .show(ctx, |ui| {
                 egui::Frame::new().inner_margin(20).show(ui, |ui| {
                     ui.label(RichText::new("选择连接类型").size(16.0).strong());

@@ -2,6 +2,8 @@
 use egui::{Context, FontDefinitions, Id};
 use std::sync::{Arc, Mutex};
 pub(crate) mod bold;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod macos_cjk;
 pub(crate) mod table;
 pub(crate) mod terminal;
 pub(crate) fn java_face(bytes: Vec<u8>) -> egui::FontData {

@@ -10,6 +10,7 @@ mod development;
 mod font_assets;
 pub use font_assets::configure_text_renderer;
 mod icons;
+mod item_hover;
 mod native_checkbox;
 mod native_dialog;
 mod native_scrollbar;

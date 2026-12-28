@@ -200,7 +200,7 @@ pub(super) fn render(
                     } else {
                         &pane.columns[column].1
                     };
-                    let hover = EntryHover::new(ui, pane);
+                    let hover = entry_hover(ui, pane);
                     let mut rename_rect = None;
                     for (display, &index) in indices.iter().enumerate().take(last).skip(first) {
                         let entry = &entries[index];

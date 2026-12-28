@@ -91,23 +91,7 @@ impl TomatoApp {
         };
         let (mut accept, mut cancel) = (false, false);
         let viewport = egui::ViewportId::from_hash_of("backup-file-dialog");
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(size)
-            .with_resizable(false);
-        if deleting {
-            use crate::native_dialog::placement;
-            let owner = placement::owner_rect(ctx, ctx.viewport_id());
-            builder = placement::prepare(ctx, viewport, builder, dialog.focus, owner, size);
-        } else if dialog.focus
-            && let Some(rect) = ctx.input(|input| input.viewport().inner_rect)
-        {
-            builder = builder.with_position(rect.center() - size / 2.);
-        }
-        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-            if deleting {
-                crate::native_dialog::placement::correct(ui, viewport);
-            }
+        let (_, closed) = crate::native_dialog::fixed_modal(ctx, viewport.0, title, size, |ui| {
             let origin = ui.max_rect().min;
             let at =
                 |x, y, w, h| egui::Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h));
@@ -195,13 +179,10 @@ impl TomatoApp {
             dialog.focus = false;
             accept |= ok.clicked()
                 || valid && !deleting && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            cancel |= no.clicked()
-                || ui.input(|input| {
-                    input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
-                });
+            cancel |= no.clicked();
             if let Some(error) = dialog.error.clone() {
                 accept = false;
-                cancel = ui.input(|input| input.viewport().close_requested());
+                cancel = false;
                 let notice = crate::native_dialog::Modal::new(
                     egui::Id::new("backup-file-admission-error"),
                     "操作失败",
@@ -220,7 +201,7 @@ impl TomatoApp {
                 }
             }
         });
-        if cancel {
+        if cancel || closed {
             dialog.editor.release(ctx);
             return;
         }

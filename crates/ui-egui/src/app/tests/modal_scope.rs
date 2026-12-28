@@ -2,6 +2,48 @@ use super::*;
 use native_bridge::Bridge;
 
 #[test]
+fn connection_picker_and_form_are_modal_in_the_workspace() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = app(directory.path())?;
+    let ctx = app.context.clone();
+    let bridge = Bridge::new(&ctx);
+    for picker in [true, false] {
+        if picker {
+            app.picker = Some(0);
+        } else {
+            app.edit_connection(Connection::new("MYSQL"));
+        }
+        settings_click(&mut app, &bridge);
+        assert_eq!(app.section, 0);
+        assert!(app.root_modal_open());
+        let output = bridge.root_frame(&ctx, vec![], vec![], |ui| app.ui(ui));
+        assert!(
+            output
+                .viewport_output
+                .keys()
+                .all(|id| *id == egui::ViewportId::ROOT)
+        );
+        bridge
+            .text("新建连接")
+            .or_else(|_| bridge.text("编辑连接"))?;
+        bridge.root_frame(
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            vec![],
+            |ui| app.ui(ui),
+        );
+        assert!(!app.root_modal_open());
+    }
+    Ok(())
+}
+
+#[test]
 fn import_and_export_windows_leave_the_workspace_open_until_a_confirmation() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let mut app = app(directory.path())?;
@@ -18,6 +60,18 @@ fn import_and_export_windows_leave_the_workspace_open_until_a_confirmation() -> 
     assert_eq!(app.section, 4);
     assert!(app.import_dialog.is_some());
     assert!(app.export_dialog.is_some());
+    let ctx = app.context.clone();
+    let output = bridge.root_frame(&ctx, vec![], vec![], |ui| app.ui(ui));
+    assert_eq!(
+        output
+            .viewport_output
+            .iter()
+            .filter(
+                |(id, entry)| **id != egui::ViewportId::ROOT && entry.builder.taskbar == Some(true)
+            )
+            .count(),
+        2
+    );
 
     app.switch_module(0);
     app.confirmation = Some(Confirmation::Quit);

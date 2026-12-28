@@ -249,46 +249,11 @@ pub(crate) fn render(
     actions::perform(ui, workspace, connection, action, navigate)
 }
 
-enum EntryHover {
-    Pointer(Option<egui::Pos2>),
-    Widget,
-}
-
-impl EntryHover {
-    fn new(ui: &Ui, pane: &crate::tabs::ssh::Pane) -> Self {
-        let (point, pressed) =
-            ui.input(|input| (input.pointer.hover_pos(), input.pointer.any_down()));
-        if pressed || pane.rename.as_ref().is_some_and(|edit| edit.due.is_none()) {
-            // Keep egui's gesture capture and the rename field's widget priority.
-            return Self::Widget;
-        }
-        let layer = ui.layer_id();
-        let point = point
-            .filter(|&point| ui.ctx().layer_id_at(point) == Some(layer))
-            .map(|point| {
-                ui.ctx()
-                    .layer_transform_from_global(layer)
-                    .map_or(point, |transform| transform * point)
-            });
-        Self::Pointer(point)
-    }
-
-    fn is_over(&self, response: &egui::Response) -> bool {
-        match *self {
-            // Egui's response uses the preceding layout. The painted highlight belongs
-            // to what is visible now, including items moved by filtering or scrolling.
-            Self::Pointer(Some(point)) => {
-                let rect = response.interact_rect;
-                response.enabled()
-                    && rect.left() <= point.x
-                    && point.x < rect.right()
-                    && rect.top() <= point.y
-                    && point.y < rect.bottom()
-            }
-            Self::Pointer(None) => false,
-            Self::Widget => response.hovered(),
-        }
-    }
+fn entry_hover(ui: &Ui, pane: &crate::tabs::ssh::Pane) -> crate::item_hover::ItemHover {
+    crate::item_hover::ItemHover::new(
+        ui,
+        pane.rename.as_ref().is_some_and(|edit| edit.due.is_none()),
+    )
 }
 
 fn bucket_icon(connection: &tomato_core::Connection, path: &str) -> Option<&'static str> {

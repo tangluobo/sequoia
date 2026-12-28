@@ -233,6 +233,9 @@ impl TomatoApp {
                 crate::theme::TREE_ROW_HEIGHT,
                 rows.len(),
                 |ui, visible| {
+                    let hover = crate::item_hover::ItemHover::new(
+                        ui, was_editing || self.local_edit.is_some() || self.connection_rename.is_some(),
+                    );
                     let mut rename_rect=None;
                     for index in visible {
                         let row = &rows[index];
@@ -244,18 +247,18 @@ impl TomatoApp {
                         }
                         let key = row.key();
                         let inline_editing=super::tree_rename::editing(&self.tree_rename,&key);
-                        let was_single=super::tree_rename::single(row,self.selected_connection.as_deref(),&self.connection_selection,&self.local_selection,&self.sql_selection);
                         let (rect, response) = ui.allocate_exact_size(
                             egui::vec2(ui.available_width(), crate::theme::TREE_ROW_HEIGHT),
                             if inline_editing {egui::Sense::hover()} else if can_drag { egui::Sense::click_and_drag() } else { egui::Sense::click() },
                         );
+                        let was_single=response.clicked() && super::tree_rename::single(row,self.selected_connection.as_deref(),&self.connection_selection,&self.local_selection,&self.sql_selection);
                         tree_has_focus |= response.has_focus() || response.clicked() || response.secondary_clicked();
                         if response.has_focus() || response.clicked() || response.secondary_clicked() { ui.ctx().data_mut(|d| d.insert_temp(tree_id, response.id)); }
                         if response.clicked() { self.tree_keyboard_anchor = Some(key.clone()); }
                         if reveal == Some(index) { response.scroll_to_me(None); }
                         let selected_local=matches!(&row.node,Node::LocalFile(c,entry) if self.local_selection.contains(&(c.id.clone(),entry.path.clone())));
                         let selected_node=match &row.node {Node::Connection(c)=>self.connection_selection.contains(&c.id),Node::Table(c,_) if matches!(c.kind(),"MYSQL"|"POSTGRESQL"|"ORACLE"|"HIVE")=>self.sql_selection.contains(&key),_=>self.selected_connection.as_deref()==Some(&key)};
-                        if selected_node || selected_local || response.hovered() {
+                        if selected_node || selected_local || hover.is_over(&response) {
                             ui.painter().rect_filled(
                                 rect,
                                 0,
@@ -802,33 +805,50 @@ impl TomatoApp {
         if let Some(drop) = super::tree_drag::root(ui, blank, can_drag) {
             drop_action = Some(drop);
         }
+        if let Some(drop) = drop_action {
+            self.apply_tree_drop(drop);
+            return;
+        }
+        let (rename_key, delete_key) = if action.is_none() && tree_has_focus {
+            ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::F2),
+                    i.key_pressed(egui::Key::Delete),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        let selected_node = if rename_key || delete_key {
+            self.selected_connection.as_ref().and_then(|key| {
+                rows.iter()
+                    .find(|row| row.key() == *key)
+                    .map(|row| &row.node)
+            })
+        } else {
+            None
+        };
         if action.is_none()
             && self.local_edit.is_none()
             && self.connection_rename.is_none()
             && self.credential.is_none()
             && self.dialog.is_none()
             && tree_has_focus
-            && let Some(Node::LocalFile(connection, entry)) = rows
-                .iter()
-                .find(|row| Some(row.key()) == self.selected_connection)
-                .map(|row| &row.node)
+            && let Some(Node::LocalFile(connection, entry)) = selected_node
         {
-            if ui.input(|i| i.key_pressed(egui::Key::F2)) {
-                action = Some(TreeAction::LocalEdit(
-                    (*connection).clone(),
-                    entry.path.clone(),
-                    super::local_tree::Kind::Rename,
-                ));
-            } else if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
-                action = Some(TreeAction::LocalEdit(
-                    (*connection).clone(),
-                    entry.path.clone(),
-                    super::local_tree::Kind::Delete,
-                ));
-            }
+            let kind = if rename_key {
+                super::local_tree::Kind::Rename
+            } else {
+                super::local_tree::Kind::Delete
+            };
+            action = Some(TreeAction::LocalEdit(
+                (*connection).clone(),
+                entry.path.clone(),
+                kind,
+            ));
         }
         if action.is_none()
-            && tree_has_focus
+            && (rename_key || delete_key)
             && self.local_edit.is_none()
             && self.connection_rename.is_none()
             && self.dialog.is_none()
@@ -838,74 +858,39 @@ impl TomatoApp {
                 .as_ref()
                 .filter(|id| self.store.connections.iter().any(|c| &c.id == *id))
         {
-            if ui.input(|i| i.key_pressed(egui::Key::F2)) {
-                action = Some(TreeAction::Connection("rename", id.clone()));
-            } else if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
-                action = Some(TreeAction::Connection("delete", id.clone()));
-            }
-        }
-        if let Some(drop) = drop_action {
-            self.apply_tree_drop(drop);
-            return;
+            let verb = if rename_key { "rename" } else { "delete" };
+            action = Some(TreeAction::Connection(verb, id.clone()));
         }
         if action.is_none()
-            && tree_has_focus
             && self.queries.dialog.is_none()
-            && let Some(Node::Query(c, namespace, path, Some(entry))) = rows
-                .iter()
-                .find(|row| Some(row.key()) == self.selected_connection)
-                .map(|row| &row.node)
+            && let Some(Node::Query(c, namespace, path, Some(entry))) = selected_node
         {
-            let verb = if ui.input(|input| input.key_pressed(egui::Key::F2)) {
-                Some("rename")
-            } else if ui.input(|input| input.key_pressed(egui::Key::Delete)) {
-                Some("delete")
-            } else {
-                None
-            };
-            if let Some(verb) = verb {
-                action = Some(TreeAction::Query(super::query_tree::row_action(
-                    c,
-                    namespace,
-                    path,
-                    Some(entry),
-                    verb,
-                )));
-            }
+            let verb = if rename_key { "rename" } else { "delete" };
+            action = Some(TreeAction::Query(super::query_tree::row_action(
+                c,
+                namespace,
+                path,
+                Some(entry),
+                verb,
+            )));
         }
         if action.is_none()
-            && tree_has_focus
             && self.backup_edit.is_none()
-            && let Some(Node::Backup(c, database, path, Some(item), view)) = rows
-                .iter()
-                .find(|row| Some(row.key()) == self.selected_connection)
-                .map(|row| &row.node)
+            && let Some(Node::Backup(c, database, path, Some(item), view)) = selected_node
         {
-            let verb = if ui.input(|input| input.key_pressed(egui::Key::F2)) {
-                Some("rename")
-            } else if ui.input(|input| input.key_pressed(egui::Key::Delete)) {
-                Some("delete")
-            } else {
-                None
-            };
-            if let Some(verb) = verb {
-                action = Some(TreeAction::Backup(
-                    super::backup_tree::target(c, database, path, Some(item), *view),
-                    verb,
-                ));
-            }
+            let verb = if rename_key { "rename" } else { "delete" };
+            action = Some(TreeAction::Backup(
+                super::backup_tree::target(c, database, path, Some(item), *view),
+                verb,
+            ));
         }
         if action.is_none()
-            && tree_has_focus
             && self.tree_objects.is_none()
             && !self.sql_selection.is_empty()
             && self.credential.is_none()
             && self.dialog.is_none()
-            && ui.input(|i| i.key_pressed(egui::Key::Delete))
-            && let Some(Node::Table(c, table)) = rows
-                .iter()
-                .find(|row| Some(row.key()) == self.selected_connection)
-                .map(|row| &row.node)
+            && delete_key
+            && let Some(Node::Table(c, table)) = selected_node
             && matches!(c.kind(), "MYSQL" | "POSTGRESQL" | "ORACLE" | "HIVE")
         {
             action = Some(TreeAction::MutateObjects(

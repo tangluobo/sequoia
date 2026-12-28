@@ -48,21 +48,28 @@ pub(super) fn startup_command(
     let id = uuid::Uuid::new_v4().simple().to_string();
     let id = &id[..16];
     let (left, right) = id.split_at(8);
-    let environment = if let Some((script, transfer)) = environment::prepare(environment, id) {
-        settings.push(script);
-        Some(transfer)
-    } else {
-        if settings.is_empty() {
-            return None;
-        }
-        // Split the token between arguments so it cannot match the command echo.
-        settings.push(format!("builtin printf '<%s%s>\\n' '{left}' '{right}'"));
-        None
-    };
     let echo_tag = format!(": tomato-{id};");
+    let (acknowledge, environment) =
+        if let Some((script, transfer)) = environment::prepare(environment, id) {
+            settings.push(script);
+            (String::new(), Some(transfer))
+        } else {
+            if settings.is_empty() {
+                return None;
+            }
+            // The shell already received the entire setup line. Acknowledge before
+            // the cosmetic settings run so typeahead can follow on the same channel.
+            // Keep this outside the Bash guard so other POSIX shells acknowledge too.
+            // Split the token so the command echo cannot count as a reply.
+            (
+                format!("command printf '<%s%s>\\n' '{left}' '{right}'; "),
+                None,
+            )
+        };
     let command = format!(
-        " {echo_tag} if [ -n \"${{BASH_VERSION-}}\" ]; then {}; fi\r",
-        settings.join("; "),
+        " {echo_tag} {acknowledge}if [ -n \"${{BASH_VERSION-}}\" ]; then {}; {}; fi\r",
+        remove_startup_history(id, &echo_tag),
+        settings.join("; ")
     );
     let timeout = if environment.is_some() { 8 } else { 2 };
     let output = StartupOutput {
@@ -75,6 +82,22 @@ pub(super) fn startup_command(
         environment,
     };
     Some((command, output))
+}
+
+fn remove_startup_history(id: &str, echo_tag: &str) -> String {
+    // Bash may already have ignored the leading space. Match the unique echo
+    // tag at the start of the latest entry before removing its numeric index.
+    let function = format!("__tomato_history_{id}");
+    format!(
+        "{function}() {{ local number entry; \
+         entry=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null) || return 0; \
+         entry=${{entry#\"${{entry%%[^[:blank:]]*}}\"}}; \
+         number=${{entry%%[[:blank:]]*}}; entry=${{entry#\"$number\"}}; \
+         entry=${{entry#\"${{entry%%[^[:blank:]]*}}\"}}; \
+         case $number in ''|*[^0-9]*) return 0;; esac; \
+         case $entry in '{echo_tag}'*) builtin history -d \"$number\" 2>/dev/null || :;; esac; \
+         }}; {function} 2>/dev/null; builtin unset -f {function}"
+    )
 }
 
 impl StartupOutput {
@@ -309,6 +332,11 @@ mod tests {
             },
         )
         .unwrap();
+        let acknowledgement = command
+            .find("command printf")
+            .expect("portable acknowledgement");
+        assert!(acknowledgement < command.find("BASH_VERSION").unwrap());
+        assert!(!command.contains(&output.marker));
         let marker = output.marker.clone();
         let echo = format!("\x1b[?25l\x1b[Huser@host:~$ {command}{marker}\x1b[58X\r");
         assert!(output.receive(echo.as_bytes()).is_none());

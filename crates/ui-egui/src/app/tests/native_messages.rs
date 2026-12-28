@@ -70,7 +70,14 @@ fn stock_alert_buttons_and_sizes_match_original_java_scenes() {
                     &mut focus,
                     &mut icons,
                     |ui, rects| {
-                        observed = Some((ui.max_rect().size(), rects.to_vec()));
+                        let area = ui.max_rect();
+                        observed = Some((
+                            area.size(),
+                            rects
+                                .iter()
+                                .map(|rect| rect.translate(-area.min.to_vec2()))
+                                .collect::<Vec<_>>(),
+                        ));
                     }
                 )
                 .is_none()
@@ -291,7 +298,7 @@ fn focused_custom_confirmation_accepts_enter_without_becoming_a_default_button()
 }
 
 #[test]
-fn window_close_cancels_a_confirmation_and_dismisses_a_single_ok_alert() {
+fn modal_close_cancels_a_confirmation_and_dismisses_a_single_ok_alert() {
     for confirmation in [false, true] {
         let ctx = egui::Context::default();
         let bridge = Bridge::new(&ctx);
@@ -335,7 +342,7 @@ fn window_close_cancels_a_confirmation_and_dismisses_a_single_ok_alert() {
             );
         };
         bridge.frame(&ctx, Vec::new(), &mut draw);
-        bridge.close_viewport(&ctx, id, &mut draw);
+        bridge.frame(&ctx, vec![key(egui::Key::Escape)], &mut draw);
         assert!(if confirmation {
             matches!(answer, Some(Answer::Button(1)))
         } else {

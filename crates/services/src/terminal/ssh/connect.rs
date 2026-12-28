@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::HashSet;
+use tokio::net::TcpStream;
 use tomato_core::ssh_terminal::{AntiIdle, Options};
 
 fn client_config(connection: &Connection) -> Arc<client::Config> {
@@ -15,6 +16,13 @@ fn client_config(connection: &Connection) -> Arc<client::Config> {
         keepalive_max,
         ..Default::default()
     })
+}
+
+async fn interactive_socket(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let socket = TcpStream::connect((host, port)).await?;
+    // connect_stream receives an existing socket and cannot configure TCP itself.
+    socket.set_nodelay(true)?;
+    Ok(socket)
 }
 
 pub(super) struct Connected {
@@ -77,11 +85,9 @@ pub(super) async fn authenticated_forward(
     let host = first.text("host").to_string();
     let port = u16::try_from(first.number("port"))?;
     let (mut session, guard) = tokio::time::timeout(Duration::from_secs(30), async {
-        let socket = tokio::net::TcpStream::connect((host.as_str(), port))
-            .await?
-            .into_std()?;
+        let socket = interactive_socket(&host, port).await?.into_std()?;
         let guard = SocketGuard(socket.try_clone()?);
-        let socket = tokio::net::TcpStream::from_std(socket)?;
+        let socket = TcpStream::from_std(socket)?;
         let session = client::connect_stream(
             client_config(first),
             socket,
@@ -143,6 +149,14 @@ pub(super) async fn authenticated_forward(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interactive_ssh_enables_tcp_nodelay() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let socket = interactive_socket("127.0.0.1", listener.local_addr()?.port()).await?;
+        assert!(socket.nodelay()?);
+        Ok(())
+    }
 
     #[test]
     fn protocol_heartbeat_uses_the_session_values_and_text_mode_has_no_noop_timer() {

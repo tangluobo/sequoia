@@ -7,28 +7,18 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State) {
         return;
     };
     let settings = dialog.kind == Kind::Settings;
-    let viewport = egui::ViewportId::from_hash_of(if settings {
+    let viewport = ctx.viewport_id();
+    let id = egui::Id::new(if settings {
         "download-settings"
     } else {
         "download-add"
     });
     let size = egui::vec2(590., if settings { 243. } else { 218. });
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title(if settings {
-            "下载器设置"
-        } else {
-            "添加下载"
-        })
-        .with_inner_size(size)
-        .with_min_inner_size(size)
-        .with_resizable(true)
-        .with_minimize_button(false)
-        .with_maximize_button(false);
-    if dialog.focus
-        && let Some(owner) = ctx.input(|input| input.viewport().inner_rect)
-    {
-        builder = builder.with_position(owner.center() - size * 0.5);
-    }
+    let title = if settings {
+        "下载器设置"
+    } else {
+        "添加下载"
+    };
     let mut finished = false;
     let mut action = None;
     let mut defaults = None;
@@ -40,7 +30,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State) {
     if capture {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("tomato-capture-viewport"), viewport));
     }
-    ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+    let (_, dismissed) = crate::native_dialog::fixed_modal(ctx, id, title, size, |ui| {
         if capture
             && let Some(image) = ui.input(|input| {
                 input.events.iter().find_map(|event| {
@@ -188,10 +178,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State) {
             true,
         )
         .clicked();
-        let cancel = button(ui, at(width - 85., height - 33., 75., 23.), "取消", false).clicked()
-            || ui.input(|input| {
-                input.key_pressed(egui::Key::Escape) || input.viewport().close_requested()
-            });
+        let cancel = button(ui, at(width - 85., height - 33., 75., 23.), "取消", false).clicked();
         if submit || ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             match validated(dialog) {
                 Ok(value) => {
@@ -217,6 +204,11 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State) {
         }
         dialog.focus = false;
     });
+    if dismissed {
+        finished = true;
+        action = None;
+        defaults = None;
+    }
     if let Some(defaults) = defaults {
         state.defaults = defaults;
     }
@@ -225,7 +217,6 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State) {
     }
     if finished {
         state.dialog = None;
-        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
         ctx.request_repaint();
     }
 }

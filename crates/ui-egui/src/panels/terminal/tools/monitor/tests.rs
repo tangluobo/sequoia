@@ -65,8 +65,8 @@ fn actual_monitor_curve_uses_recorded_times_and_percentage_values() {
     );
     assert!(points[0].y > points[1].y && points[1].y > points[2].y);
     assert!(
-        ((points[1].y - points[2].y) - 22.4).abs() < 0.01,
-        "Original 80px canvas has a 56px data plot"
+        ((points[1].y - points[2].y) - 17.6).abs() < 0.01,
+        "The canvas below the header has a 44px data plot"
     );
     let labels: Vec<_> = output
         .shapes
@@ -80,6 +80,67 @@ fn actual_monitor_curve_uses_recorded_times_and_percentage_values() {
         })
         .collect();
     assert!(labels.contains(&"00:10") && labels.contains(&"00:30"));
+}
+
+#[test]
+fn metric_titles_align_above_equal_width_charts_and_gpu_is_conditional() {
+    use tomato_services::terminal::ssh::tools::GpuSample;
+
+    let context = egui::Context::default();
+    let mut workspace = Workspace::default();
+    workspace.metrics[2..].fill(99_999_999.);
+    for timestamp in [10., 20.] {
+        workspace.history.push_back(Sample {
+            timestamp,
+            values: [50.; 6],
+        });
+    }
+    for has_gpu in [false, true] {
+        if has_gpu {
+            let address = "0000:01:00.0".to_owned();
+            workspace
+                .gpu
+                .history
+                .insert(address.clone(), [(10., Some(20)), (20., Some(40))].into());
+            workspace.gpu.samples.push(GpuSample {
+                address,
+                name: "NVIDIA GeForce RTX 4090".into(),
+                utilization: Some(40),
+                used_vram: Some(1_073_741_824),
+                total_vram: Some(25_769_803_776),
+                temperature: Some(47.),
+            });
+        }
+        let mut output = context.run_ui(Default::default(), |ui| render(ui, &mut workspace));
+        let mut titles = Vec::new();
+        let mut charts = Vec::new();
+        for shape in &output.shapes {
+            match &shape.shape {
+                egui::Shape::Text(text)
+                    if matches!(
+                        text.galley.job.text.as_str(),
+                        "CPU" | "内存" | "网络" | "磁盘IO" | "GPU"
+                    ) =>
+                {
+                    titles.push(text.pos.y);
+                }
+                egui::Shape::LineSegment {
+                    points: [left, right],
+                    stroke,
+                } if stroke.width == 1. && left.x < right.x && left.y == right.y => {
+                    charts.push((shape.clip_rect.left(), shape.clip_rect.width(), left.y));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(titles.len(), 4 + usize::from(has_gpu));
+        assert_eq!(charts.len(), titles.len());
+        for (title_y, (left, width, axis_y)) in titles.into_iter().zip(&charts) {
+            assert_eq!((*left, *width), (charts[0].0, charts[0].1));
+            assert!(title_y < axis_y - 20.);
+        }
+        output.textures_delta.clear();
+    }
 }
 #[test]
 fn narrow_monitor_does_not_allocate_a_chart_outside_its_content() {

@@ -784,6 +784,54 @@ fn fixture_startup(prompt: BashPrompt) -> BashStartup {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires TOMATO_TEST_BASH; uses an isolated PTY and loopback SSH"]
+async fn real_bash_startup_keeps_only_user_commands_in_history() -> Result<()> {
+    let executable =
+        PathBuf::from(std::env::var_os("TOMATO_TEST_BASH").context("Missing Bash path")?);
+    let fixture = Fixture::start(Mode::Readline(executable)).await?;
+    for (index, options) in [
+        "HISTCONTROL=; HISTIGNORE=",
+        "HISTCONTROL=ignorespace; HISTIGNORE=",
+        "HISTCONTROL=; HISTIGNORE=' *'",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut terminal = fixture.terminal("SSH").await?;
+        wait_output(&mut terminal, "fixture$", false).await?;
+        let history = format!("fixture-history-{index}");
+        terminal.write(&format!(
+            "{options}; HISTFILE='{history}'; HISTTIMEFORMAT='%s '; PROMPT_COMMAND='builtin history -a'; printf 'HIST_%s\\n' ready\r"
+        ))?;
+        wait_output(&mut terminal, "HIST_ready", true).await?;
+        terminal.write("printf 'USER_%s\\n' history-before\r")?;
+        wait_output(&mut terminal, "USER_history-before", true).await?;
+
+        terminal.initialize_bash(fixture_startup(BashPrompt::Conventional(
+            PromptAttributes::default(),
+        )))?;
+        terminal.write("printf 'USER_%s\\n' history-after\r")?;
+        wait_output(&mut terminal, "USER_history-after", false).await?;
+        terminal.write("printf 'HIST_%s\\n' begin; builtin history; printf 'HIST_%s\\n' end\r")?;
+        let output = wait_output(&mut terminal, "HIST_end", false).await?;
+        let (live, _) = output
+            .split_once("HIST_begin")
+            .and_then(|(_, output)| output.split_once("HIST_end"))
+            .context("Expected the live history listing")?;
+        let saved = std::fs::read_to_string(fixture.root.path().join(history))?;
+        for recorded in [live, &saved] {
+            ensure!(
+                !recorded.contains(": tomato-")
+                    && recorded.contains("history-before")
+                    && recorded.contains("history-after"),
+                "Unexpected history with {options}: {recorded:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires TOMATO_TEST_BASH; uses an isolated PTY and loopback SSH"]
 async fn real_readline_setup_keeps_bracketed_paste_without_highlighting() -> Result<()> {
     let executable =
         PathBuf::from(std::env::var_os("TOMATO_TEST_BASH").context("Missing Bash path")?);

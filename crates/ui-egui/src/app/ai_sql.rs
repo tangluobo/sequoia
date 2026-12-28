@@ -180,58 +180,79 @@ impl TomatoApp {
         let capture = ctx
             .data(|data| data.get_temp::<bool>(egui::Id::new("tomato-ai-dialog-fixture")))
             .unwrap_or(false);
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title("AI 生成 SQL")
-            .with_inner_size(egui::vec2(560., 246.))
-            .with_resizable(false);
         if capture {
-            builder = builder.with_active(false);
             ctx.data_mut(|data| {
-                data.insert_temp(egui::Id::new("tomato-capture-viewport"), viewport);
+                data.insert_temp(
+                    egui::Id::new("tomato-capture-viewport"),
+                    egui::ViewportId::ROOT,
+                );
             });
         }
-        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-            let origin = ui.max_rect().min;
-            let at = |x, y, w, h| {
-                egui::Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h))
-            };
-            ui.painter().rect_filled(ui.max_rect(), 0., Color32::from_gray(244));
-            crate::native_dialog::gradient(
-                ui, at(0., 0., 560., 39.), Color32::from_gray(244), Color32::from_gray(249),
-            );
-            ui.painter().line_segment(
-                [origin + egui::vec2(0., 38.5), origin + egui::vec2(560., 38.5)],
-                egui::Stroke::new(1., Color32::from_gray(200)),
-            );
-            ui.painter().text(
-                origin + egui::vec2(10., 19.5), egui::Align2::LEFT_CENTER,
-                "描述你想查询或修改的数据", egui::FontId::proportional(14.), Color32::BLACK,
-            );
-            ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.));
-            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0, 150, 201);
-            ui.visuals_mut().selection.stroke = egui::Stroke::new(1., Color32::WHITE);
-            let id = dialog.editor.prepare_id(ctx, egui::Id::new("ai-sql-prompt"));
-            let output = ui.scope_builder(egui::UiBuilder::new().max_rect(at(4., 43., 552., 82.)), |ui| {
-                TextEdit::multiline(&mut dialog.text)
-                    .id(id)
-                    .desired_width(552.)
-                    .min_size(egui::vec2(552., 82.))
-                    .desired_rows(4)
-                    .char_limit(65536)
-                    .hint_text("例如：查询学校标识为 10 的学生信息，按创建时间倒序")
-                    .show(ui)
-            }).inner;
-            if std::mem::take(&mut dialog.focus) {
-                output.response.request_focus();
-            }
-            if ctx.memory(|memory| memory.focused()) == Some(id) {
-                ui.painter().rect_stroke(
-                    output.response.rect.expand(0.5), 2.,
-                    egui::Stroke::new(1., Color32::from_rgb(3, 158, 211)),
-                    egui::StrokeKind::Inside,
+        let (_, closed) = crate::native_dialog::fixed_modal(
+            ctx,
+            viewport.0,
+            "AI 生成 SQL",
+            egui::vec2(560., 246.),
+            |ui| {
+                let origin = ui.max_rect().min;
+                let at = |x, y, w, h| {
+                    egui::Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h))
+                };
+                ui.painter()
+                    .rect_filled(ui.max_rect(), 0., Color32::from_gray(244));
+                crate::native_dialog::gradient(
+                    ui,
+                    at(0., 0., 560., 39.),
+                    Color32::from_gray(244),
+                    Color32::from_gray(249),
                 );
-            }
-            ui.scope_builder(
+                ui.painter().line_segment(
+                    [
+                        origin + egui::vec2(0., 38.5),
+                        origin + egui::vec2(560., 38.5),
+                    ],
+                    egui::Stroke::new(1., Color32::from_gray(200)),
+                );
+                ui.painter().text(
+                    origin + egui::vec2(10., 19.5),
+                    egui::Align2::LEFT_CENTER,
+                    "描述你想查询或修改的数据",
+                    egui::FontId::proportional(14.),
+                    Color32::BLACK,
+                );
+                ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.));
+                ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0, 150, 201);
+                ui.visuals_mut().selection.stroke = egui::Stroke::new(1., Color32::WHITE);
+                let id = dialog
+                    .editor
+                    .prepare_id(ctx, egui::Id::new("ai-sql-prompt"));
+                let output = ui
+                    .scope_builder(
+                        egui::UiBuilder::new().max_rect(at(4., 43., 552., 82.)),
+                        |ui| {
+                            TextEdit::multiline(&mut dialog.text)
+                                .id(id)
+                                .desired_width(552.)
+                                .min_size(egui::vec2(552., 82.))
+                                .desired_rows(4)
+                                .char_limit(65536)
+                                .hint_text("例如：查询学校标识为 10 的学生信息，按创建时间倒序")
+                                .show(ui)
+                        },
+                    )
+                    .inner;
+                if std::mem::take(&mut dialog.focus) {
+                    output.response.request_focus();
+                }
+                if ctx.memory(|memory| memory.focused()) == Some(id) {
+                    ui.painter().rect_stroke(
+                        output.response.rect.expand(0.5),
+                        2.,
+                        egui::Stroke::new(1., Color32::from_rgb(3, 158, 211)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                ui.scope_builder(
                 egui::UiBuilder::new().max_rect(at(4., 135., 552., 30.))
                     .layout(egui::Layout::top_down(egui::Align::Min)),
                 |ui| {
@@ -241,46 +262,61 @@ impl TomatoApp {
                     ).halign(egui::Align::Min).wrap());
                 },
             );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(at(4., 170., 552., 28.)), |ui| {
-                    super::ai_models::picker(ui, &mut dialog.model_id, &self.settings, &self.model_catalogs, None);
-            });
-            dialog.editor.trim(ctx);
-            let valid = !tomato_core::ai_sql::is_blank(&dialog.text);
-            let ok = ui.add_enabled_ui(valid, |ui| {
-                crate::native_dialog::button(ui, at(390., 213., 75., 24.), "生成", true)
-            }).inner;
-            accept = ok.clicked();
-            let cancel_button = crate::native_dialog::button(ui, at(475., 213., 75., 24.), "取消", false);
-            cancel = cancel_button.clicked() || ui.input(|input| {
-                input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
-            });
-            if capture {
-                if let Some(image) = ui.input(|input| input.events.iter().find_map(|event| {
-                    if let egui::Event::Screenshot { viewport_id, image, .. } = event
-                        && *viewport_id == viewport
-                    {
-                        Some(image.clone())
-                    } else {
-                        None
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(at(4., 170., 552., 28.)),
+                    |ui| {
+                        super::ai_models::picker(
+                            ui,
+                            &mut dialog.model_id,
+                            &self.settings,
+                            &self.model_catalogs,
+                            None,
+                        );
+                    },
+                );
+                dialog.editor.trim(ctx);
+                let valid = !tomato_core::ai_sql::is_blank(&dialog.text);
+                let ok = ui
+                    .add_enabled_ui(valid, |ui| {
+                        crate::native_dialog::button(ui, at(390., 213., 75., 24.), "生成", true)
+                    })
+                    .inner;
+                accept = ok.clicked();
+                let cancel_button =
+                    crate::native_dialog::button(ui, at(475., 213., 75., 24.), "取消", false);
+                cancel = cancel_button.clicked();
+                if capture {
+                    if let Some(image) = ui.input(|input| {
+                        input.events.iter().find_map(|event| {
+                            if let egui::Event::Screenshot {
+                                viewport_id, image, ..
+                            } = event
+                                && *viewport_id == ctx.viewport_id()
+                            {
+                                Some(image.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    }) {
+                        ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::new("tomato-capture-image"), image);
+                        });
                     }
-                })) {
-                    ctx.data_mut(|data| {
-                        data.insert_temp(egui::Id::new("tomato-capture-image"), image);
-                    });
-                }
-                if let Some(path) = std::env::var_os("TOMATO_UI_CAPTURE").map(PathBuf::from) {
-                    let field = output.response.rect;
-                    let _ = std::fs::write(path.with_extension("dialog.json"), serde_json::json!({
+                    if let Some(path) = std::env::var_os("TOMATO_UI_CAPTURE").map(PathBuf::from) {
+                        let field = output.response.rect;
+                        let _ = std::fs::write(path.with_extension("dialog.json"), serde_json::json!({
                         "ready": true, "clientWidth": ui.max_rect().width(), "clientHeight": ui.max_rect().height(),
                         "okX": ok.rect.left() - origin.x, "okY": ok.rect.top() - origin.y,
                         "okWidth": ok.rect.width(), "okHeight": ok.rect.height(),
                         "fields": [[field.left() - origin.x, field.top() - origin.y, field.width(), field.height()]],
                         "httpRequested": false, "settingsSaved": false
                     }).to_string());
+                    }
                 }
-            }
-        });
-        if cancel {
+            },
+        );
+        if cancel || closed {
             dialog.editor.release(ctx);
         } else if accept {
             dialog.editor.release(ctx);

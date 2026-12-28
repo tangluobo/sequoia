@@ -109,16 +109,11 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, busy: bool, icons:
     draft.bind(ctx);
     let mut action = None;
     let title = format!("项目配置 - {}", draft.config.projects[draft.index].name);
-    let center = draft
-        .focus_main
-        .then(|| ctx.input(|i| i.viewport().outer_rect))
-        .flatten();
     let dismissed = super::native(
         ctx,
         "development-settings",
         &title,
         vec2(660., 503.),
-        center,
         |ui| {
             if draft.edit.is_some() || busy {
                 ui.disable();

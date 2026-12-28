@@ -1,6 +1,6 @@
 use super::super::{ai_models, *};
 use tomato_services::commands::{CommandHandler, Engine};
-use tomato_services::terminal::command_line;
+use tomato_services::terminal::command_line::{self, Diagnostic};
 
 type Suggestion = tokio::sync::oneshot::Receiver<anyhow::Result<String>>;
 
@@ -150,7 +150,7 @@ impl Assistant {
         response
     }
 
-    pub fn show(&mut self, ui: &mut Ui, app: &TomatoApp, execute_label: &str, target_ready: bool) {
+    pub fn show(&mut self, ui: &mut Ui, app: &TomatoApp, tab: &str) {
         let generated = self.poll_generation();
         self.choose_model(ui, app, None);
         ui.add(
@@ -175,10 +175,19 @@ impl Assistant {
         {
             self.generate(ui.ctx(), app, self.prompt.clone());
         }
+        if generated && let Some(diagnostic) = Diagnostic::from_command(&self.command) {
+            let result = if ui.is_enabled() {
+                app.send_session_diagnostic(tab, diagnostic)
+                    .map(|()| "命令已发送，输出见 SSH 终端".into())
+            } else {
+                Err(anyhow::anyhow!("SSH 终端尚未就绪"))
+            };
+            self.finish_diagnostic(result);
+        }
         if !self.command.is_empty() {
             ui.label("待执行命令");
             self.edit_command(ui, true);
-            let send = self.confirm(ui, execute_label, target_ready);
+            let send = self.confirm(ui, "在当前 SSH 会话执行", true);
             if generated {
                 send.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
             }
@@ -208,5 +217,10 @@ impl Assistant {
             }
             Err(error) => error.to_string(),
         };
+    }
+
+    pub(super) fn finish_diagnostic(&mut self, result: anyhow::Result<String>) {
+        self.command.clear();
+        self.sent(result);
     }
 }

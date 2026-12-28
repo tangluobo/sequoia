@@ -47,11 +47,14 @@ fn table_failure_opens_native_alert_without_banner_or_losing_rows_or_drafts() ->
     };
     assert!(text_position(&first).is_some());
     assert_eq!(text_position(&first), text_position(&second));
-    assert!(
-        !second
+    assert_eq!(
+        second
             .shapes
             .iter()
-            .any(|shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.job.text==error))
+            .filter(|shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.job.text==error))
+            .count(),
+        1,
+        "error text belongs to the modal and must not appear as a second banner"
     );
     assert!(tab.error.is_none());
     bridge.text(error)?;

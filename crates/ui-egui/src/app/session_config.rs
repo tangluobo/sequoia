@@ -64,7 +64,7 @@ impl SshDraft {
         }
     }
 
-    fn page(&mut self, ui: &mut Ui, app: &TomatoApp) {
+    fn page(&mut self, ui: &mut Ui, app: &TomatoApp, tab: &str) {
         use super::terminal_config::options;
         let global = &app.settings;
         match self.page {
@@ -95,7 +95,7 @@ impl SshDraft {
             SshPage::Environment => {
                 options::environment(ui, &mut self.environment, &mut self.show_environment_values)
             }
-            SshPage::Ai => self.ai.show(ui, app, "在当前 SSH 会话执行", true),
+            SshPage::Ai => self.ai.show(ui, app, tab),
             SshPage::General => {}
         }
     }
@@ -109,10 +109,7 @@ impl TomatoApp {
             && let Some(draft) = self.session_config.take()
         {
             draft.editor.release(&self.context);
-            self.context.send_viewport_cmd_to(
-                egui::ViewportId::from_hash_of(("rdp-session", &draft.tab)),
-                egui::ViewportCommand::Close,
-            );
+            self.context.request_repaint();
         }
     }
     pub(super) fn open_session_config(&mut self, id: &str) {
@@ -177,23 +174,14 @@ impl TomatoApp {
             self.model_catalogs
                 .discover(&self.settings, self.runtime.as_ref(), ctx);
         }
-        let mut result = None;
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of(("rdp-session", &draft.tab)),
-            egui::ViewportBuilder::default()
-                .with_title(format!("会话配置 - {}", draft.name))
-                .with_inner_size(layout::window_size(&draft))
-                .with_resizable(false),
-            |ui, _| {
-                result = layout::show(ui, &mut draft, self);
-                if ui.input(|input| {
-                    input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
-                }) {
-                    result = Some(false);
-                }
-            },
+        let (result, cancelled) = crate::native_dialog::fixed_modal(
+            ctx,
+            egui::Id::new(("rdp-session", &draft.tab)),
+            &format!("会话配置 - {}", draft.name),
+            layout::window_size(&draft).into(),
+            |ui| layout::show(ui, &mut draft, self),
         );
-        if result == Some(false) {
+        if cancelled || result == Some(false) {
             draft.editor.release(ctx);
             return;
         }

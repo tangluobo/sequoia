@@ -33,6 +33,10 @@ The unmodified fontawesome-webfont.ttf is reused from the original project's
 fontawesomefx-fontawesome 4.7.0-9.1.2 dependency for the Markdown toolbar and code
 copy icon. Copyright Dave Gandy 2016. The font is licensed under SIL OFL 1.1;
 see third-party/fontawesome-LICENSE.txt and https://fontawesome.com/v4/license/.
+
+The macOS desktop embeds the unmodified [Noto Sans SC Regular regional subset](https://github.com/notofonts/noto-cjk/blob/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf)
+from Noto CJK Sans 2.004 for missing CJK glyphs. The SIL Open Font License 1.1 is in
+[third-party/noto-sans-sc-OFL.txt](third-party/noto-sans-sc-OFL.txt) and in the macOS app bundle.
 System UI and Consolas fonts continue to be read from the installed OS rather
 than redistributed.
 
@@ -48,4 +52,11 @@ terminal clipboard key-event preservation is documented in third-party/egui-wini
 The local egui 0.36.2 dependency retains those upstream licenses. Its opt-in
 bounded undo history and move-based undo access are documented in
 third-party/egui-PATCH.md.
+
+## TraceDraw 0.64.0
+
+The CDR to AI converter uses the Rust libraries from
+[TraceDraw](https://github.com/tracedraw/tracedraw/tree/b249d2f0cb1f19d9ca8bd16f18e48da2b5ec7054),
+distributed under the MIT license. See
+[third-party/tracedraw-LICENSE-MIT.txt](third-party/tracedraw-LICENSE-MIT.txt).
 

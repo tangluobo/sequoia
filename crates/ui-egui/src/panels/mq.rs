@@ -484,7 +484,7 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, icons: &mut crate::icons::Icons) -> Op
         }
     }
     if view.detail_dialog {
-        crate::native_dialog::Window::new("详情")
+        crate::native_dialog::Window::non_modal("详情")
             .open(&mut view.detail_dialog)
             .default_size([640., 480.])
             .show(ui.ctx(), |ui| {

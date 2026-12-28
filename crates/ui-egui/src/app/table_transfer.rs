@@ -667,15 +667,16 @@ impl TomatoApp {
             viewport,
             egui::ViewportBuilder::default()
                 .with_title("数据传输")
+                .with_taskbar(true)
                 .with_inner_size([800., 600.])
                 .with_min_inner_size([800., 600.])
                 .with_active(!preview::active()),
             |ui, _| {
                 action = view::render(ui, &mut draft, &self.store.connections, &mut self.icons);
+                view::options(ui.ctx(), &mut draft);
                 preview::capture(ui, viewport);
             },
         );
-        view::options(ctx, &mut draft, !preview::active());
         let close = matches!(action, Some(view::Action::Close));
         if close {
             draft.release(ctx);

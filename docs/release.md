@@ -26,6 +26,10 @@ The native Linux release runners build `.deb` packages with `dpkg-deb` and `.rpm
 
 The release workflow verifies each platform archive, installer, and checksum before publication. Linux x64 and ARM64 receive ZIP, tar.gz, DEB, and RPM assets. macOS Intel and Apple Silicon receive ZIP, tar.gz, and drag-to-Applications DMG assets. Windows x64 receives ZIP, tar.gz, and the setup executable. `SHA256SUMS.txt` covers every downloadable package.
 
+Download `macos-x64` for Intel or `macos-arm64` for Apple Silicon. The macOS portable archives contain `Tomato.app`, a `tomato` launcher for the app, and `tomato-cli` with its runtime libraries. The DMG installs the desktop app. The app carries its licenses, attribution, and the corresponding upstream ODBC runtime sources under `Contents/Resources/Notices`. The workflow verifies the Mach-O architecture of each executable and dylib in both portable archive formats.
+
+The published v1.0.8 Intel build requires macOS 15 or later because its bundled `libltdl.7.dylib` declares macOS 15.0 as the minimum deployment version.
+
 To retry an unpublished version with updated workflow code, run `Release` on the default branch with the existing tag, or push a `codex/release/v<version>` branch from the updated default branch. Both build the commit pinned by the existing tag.
 
-To recover existing artifacts without rebuilding, push `codex/release/from-<run-id>/v<version>`. The source run must be a completed `Release` from this repository, triggered either by that tag or by `codex/release/v<version>` at a commit whose first parent is the tagged commit. Recovery requires complete Windows and Linux packages and lists unavailable macOS architectures in the release notes.
+To recover existing artifacts without rebuilding, push `codex/release/from-<run-id>/v<version>`. The source run must be a completed `Release` from this repository, triggered either by that tag or by `codex/release/v<version>` at a commit whose first parent is the tagged commit. Publication requires complete packages for Windows, both Linux architectures, and both macOS architectures, including when recovering existing artifacts.

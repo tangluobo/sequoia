@@ -244,19 +244,20 @@ impl TomatoApp {
                 Mode::Edit => format!("编辑数据库 - {}", draft.database),
                 Mode::Drop => "删除数据库".into(),
             };
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of(("database-admin", &draft.id)),
-                egui::ViewportBuilder::default()
-                    .with_title(title)
-                    .with_inner_size(draft.size())
-                    .with_active(!preview::active())
-                    .with_resizable(false),
-                |ui, _| {
+            let (_, cancelled) = crate::native_dialog::fixed_modal(
+                ctx,
+                egui::Id::new(("database-admin", &draft.id)),
+                &title,
+                draft.size().into(),
+                |ui| {
                     draft.owner = ui.input(|i| i.viewport().inner_rect);
                     action = view::render(ui, &mut draft);
                     preview::capture(ui);
                 },
             );
+            if cancelled && !draft.running {
+                action = Some(view::Action::Close);
+            }
         }
         if matches!(action, Some(view::Action::Close)) {
             draft.release(ctx);

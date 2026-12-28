@@ -221,7 +221,9 @@ impl TomatoApp {
                 markdown.hide_pictures(&ctx, minimized);
             }
         }
-        resize_edges(ui, outer);
+        if !self.root_modal_open() {
+            resize_edges(ui, outer);
+        }
         self.type_picker(&ctx);
         self.collaboration_ui(&ctx);
         if let Some(state) = &mut self.input_share {
@@ -231,18 +233,21 @@ impl TomatoApp {
         self.connection_dialog(&ctx);
         self.import_dialog(&ctx);
         self.connection_export_dialog(&ctx);
-        if !self.root_modal_open() {
-            let commands: Vec<_> = self
-                .tabs
-                .iter_mut()
-                .filter_map(|tab| {
-                    panels::certificate_request_window(&ctx, tab, &self.store.connections)
-                        .map(|command| (tab.id.clone(), command))
-                })
-                .collect();
-            for (id, command) in commands {
-                self.submit(&id, command, Purpose::Normal);
+        let mut certificate_commands = Vec::new();
+        for tab in &mut self.tabs {
+            let catalog = &self.store.connections;
+            for command in [
+                panels::certificate_request_window(&ctx, tab, catalog),
+                panels::certificate_settings_window(&ctx, tab, catalog),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                certificate_commands.push((tab.id.clone(), command));
             }
+        }
+        for (id, command) in certificate_commands {
+            self.submit(&id, command, Purpose::Normal);
         }
         self.credential_dialog(&ctx);
         self.markdown_print_dialog(&ctx);

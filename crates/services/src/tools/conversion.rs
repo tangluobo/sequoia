@@ -11,6 +11,7 @@ impl std::fmt::Display for NoImages {
     }
 }
 impl std::error::Error for NoImages {}
+mod cdr;
 mod directory;
 pub(super) mod svg;
 #[cfg(test)]
@@ -30,6 +31,10 @@ pub enum Request {
         source: PathBuf,
         directory: PathBuf,
     },
+    CdrToAi {
+        source: PathBuf,
+        directory: PathBuf,
+    },
 }
 impl Request {
     pub fn retained_bytes(&self) -> usize {
@@ -37,7 +42,8 @@ impl Request {
             Self::Images {
                 source, directory, ..
             }
-            | Self::Dataset { source, directory } => {
+            | Self::Dataset { source, directory }
+            | Self::CdrToAi { source, directory } => {
                 source.capacity().saturating_add(directory.capacity())
             }
         }
@@ -50,11 +56,21 @@ pub struct Counts {
     pub failed: u64,
     pub records: u64,
 }
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CdrReport {
+    pub total: u64,
+    pub success: u64,
+    pub failed: u64,
+    pub pages: u64,
+    pub warnings: u64,
+    pub details: Vec<String>,
+}
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", content = "counts", rename_all = "snake_case")]
 pub enum Report {
     Images(Counts),
     Dataset(Counts),
+    CdrToAi(CdrReport),
 }
 impl Report {
     pub fn message(&self) -> String {
@@ -65,10 +81,21 @@ impl Report {
             ),
             Self::Images(c) => format!("转换完成！总计: {}, 成功: {}", c.total, c.success),
             Self::Dataset(_) => "转换完成！".into(),
+            Self::CdrToAi(c) => format!(
+                "转换完成 · {} 个 CDR，成功 {}，失败 {}，生成 {} 个 AI，{} 个文件有转换提示",
+                c.total, c.success, c.failed, c.pages, c.warnings
+            ),
         }
     }
     pub fn has_errors(&self) -> bool {
         matches!(self, Self::Images(c) if c.failed > 0)
+            || matches!(self, Self::CdrToAi(c) if c.failed > 0)
+    }
+    pub fn details(&self) -> &[String] {
+        match self {
+            Self::CdrToAi(c) => &c.details,
+            _ => &[],
+        }
     }
 }
 pub async fn execute(request: Request, control: Control) -> Result<Report> {
@@ -93,6 +120,9 @@ pub async fn execute(request: Request, control: Control) -> Result<Report> {
             Request::Dataset { source, directory } => {
                 voc::convert(&source, &directory.join("coco_annotations.json"), &control)
                     .map(Report::Dataset)
+            }
+            Request::CdrToAi { source, directory } => {
+                cdr::batch(&source, &directory, &control).map(Report::CdrToAi)
             }
         }
     })

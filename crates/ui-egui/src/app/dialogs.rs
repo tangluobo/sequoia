@@ -66,6 +66,7 @@ impl TomatoApp {
             } else {
                 [560.0, 520.0]
             })
+            .vscroll(true)
             .show(ctx, |ui| {
                 egui::Frame::new().inner_margin(20).show(ui, |ui| {
                     if !music {

@@ -1,10 +1,14 @@
 //! Typed requests shared by SSH and native storage adapters.
-use crate::terminal::ssh::tools::management::{ManagementAction, Section, Table};
+use crate::terminal::ssh::tools::{
+    GpuSample,
+    management::{ManagementAction, Section, Table},
+};
 use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub enum Operation {
     Batch(Vec<Operation>),
     Query(Section),
+    MonitorGpu,
     Manage(ManagementAction),
     List(String),
     Mkdir(String),
@@ -142,6 +146,7 @@ pub enum Output {
     },
     ObjectsStaged(String),
     Table(Table),
+    GpuSamples(Vec<GpuSample>),
     Directory {
         path: String,
         entries: Vec<Entry>,

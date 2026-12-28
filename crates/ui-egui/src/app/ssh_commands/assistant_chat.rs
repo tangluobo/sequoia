@@ -39,7 +39,6 @@ impl Chat {
         ui: &mut Ui,
         assistant: &mut Assistant,
         app: &TomatoApp,
-        confirm: &mut bool,
     ) -> bool {
         const BUTTON_HEIGHT: f32 = 26.;
         let input_id = ui.make_persistent_id("ssh-ai-chat-input");
@@ -92,10 +91,6 @@ impl Chat {
                     crate::theme::green_button("发送").min_size(egui::vec2(72., BUTTON_HEIGHT)),
                 )
             };
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.checkbox(confirm, "命令确认")
-                    .on_hover_text("勾选后只读命令也需确认");
-            });
             if generating {
                 if send.clicked() {
                     assistant.cancel_generation();

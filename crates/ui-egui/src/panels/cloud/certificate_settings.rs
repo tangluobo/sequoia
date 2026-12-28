@@ -4,6 +4,7 @@ use tomato_core::Connection;
 
 pub(super) fn render(
     ctx: &egui::Context,
+    tab_id: &str,
     dns_id: &str,
     view: &mut State,
     catalog: &[Connection],
@@ -24,8 +25,8 @@ pub(super) fn render(
     let mut operation = None;
     let hosts = hosts(catalog);
     let mut notification = Ok(notifications::Prepared::default());
-    crate::native_dialog::Window::new("证书管理")
-        .id(egui::Id::new("certificate-settings"))
+    crate::native_dialog::Window::non_modal("证书管理")
+        .id(egui::Id::new(("certificate-settings", tab_id)))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -34,6 +35,15 @@ pub(super) fn render(
             ui.label(RichText::new(&domain).strong());
             if let Some(status) = &dialog.status {
                 ui.label(status);
+                if let Some(reason) = &dialog.deployment_error {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(reason).color(Color32::from_rgb(170, 53, 45)),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                }
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])

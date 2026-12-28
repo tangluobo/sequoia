@@ -98,7 +98,7 @@ pub(super) fn render(
                 .ceil()
                 .max(1.) as usize)
                 .min(indices.len());
-            let hover = EntryHover::new(ui, pane);
+            let hover = entry_hover(ui, pane);
             for (display, &index) in indices.iter().enumerate().take(end).skip(start) {
                 let entry = &pane.entries[index];
                 let rect = egui::Rect::from_min_size(

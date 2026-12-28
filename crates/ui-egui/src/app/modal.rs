@@ -4,6 +4,7 @@ use super::*;
 impl TomatoApp {
     pub(super) fn root_modal_open(&self) -> bool {
         self.instance_properties.is_some()
+            || self.picker.is_some()
             || self.dialog.is_some()
             || self.confirmation.is_some()
             || self.error.is_some()

@@ -71,6 +71,7 @@ pub struct Settings {
     pub message_template: String,
     pub can_retry_deployment: bool,
     pub status: String,
+    pub deployment_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +108,8 @@ struct Entry {
     expires_at: Option<i64>,
     pending: Option<Material>,
     failure: Option<Failure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deployment_error: Option<String>,
     #[serde(default)]
     deployment_changed: bool,
 }
@@ -328,6 +331,7 @@ pub async fn issue(
             expires_at: None,
             pending: None,
             failure: None,
+            deployment_error: None,
             deployment_changed: false,
         };
         match result {
@@ -402,6 +406,7 @@ pub async fn manage(
             let entry = &entries[index];
             let now = Utc::now().timestamp();
             let notification = entry.options.notification_target();
+            let can_retry_deployment = entry.can_publish(now);
             return Ok(Output::Settings(Settings {
                 auto_renew: entry.options.auto_renew,
                 deployment: entry.options.deployment.clone(),
@@ -409,8 +414,17 @@ pub async fn manage(
                 webhook_provider: notification.as_ref().map(|target| target.provider),
                 has_signing_key: notification.is_some_and(|target| target.signing_key.is_some()),
                 message_template: entry.options.message_template.clone(),
-                can_retry_deployment: entry.can_publish(now),
+                can_retry_deployment,
                 status: entry.status(now),
+                deployment_error: (entry.failure == Some(Failure::Deployment)).then(|| {
+                    entry.deployment_error.clone().unwrap_or_else(|| {
+                        if can_retry_deployment {
+                            "上次部署未记录详情，可点“立即部署”重试并查看失败原因。".into()
+                        } else {
+                            "上次部署未记录详情。".into()
+                        }
+                    })
+                }),
             }));
         };
         if keep_webhook {
@@ -459,6 +473,7 @@ pub async fn manage(
             .transpose()?;
         if options.deployment != entry.options.deployment {
             entry.deployment_changed = options.deployment.is_some();
+            entry.deployment_error = None;
             if entry.failure == Some(Failure::Deployment) {
                 entry.failure = None;
             }
@@ -495,6 +510,7 @@ fn accept(entry: &mut Entry, issued: Issued) -> String {
     entry.expires_at = Some(issued.expires_at);
     entry.pending = issued.material;
     entry.failure = None;
+    entry.deployment_error = None;
     match issued.cleanup_warning {
         Some(error) => format!("{}，{error}", issued.message),
         None => issued.message,
@@ -552,12 +568,14 @@ async fn deploy_and_save(
                 Ok(()) => {
                     entry.pending = None;
                     entry.failure = None;
+                    entry.deployment_error = None;
                     entry.deployment_changed = false;
                     message.push_str(&format!("，已部署到 {}", deployment.directory));
                     result = Some("部署成功");
                 }
                 Err(error) => {
                     entry.failure = Some(Failure::Deployment);
+                    entry.deployment_error = Some(error.to_string());
                     message.push_str(&format!("，部署待重试：{error:#}"));
                     result = Some("部署失败，将重试");
                 }

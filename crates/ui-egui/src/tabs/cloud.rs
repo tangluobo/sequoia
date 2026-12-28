@@ -56,6 +56,7 @@ pub struct CertificateSettings {
     pub domain: String,
     pub loading: bool,
     pub status: Option<String>,
+    pub deployment_error: Option<String>,
     pub can_retry_deployment: bool,
     pub auto_renew: bool,
     pub deploy: bool,
@@ -96,6 +97,7 @@ impl CertificateSettings {
             domain,
             loading: true,
             status: None,
+            deployment_error: None,
             can_retry_deployment: false,
             auto_renew: false,
             deploy: false,
@@ -110,6 +112,7 @@ impl CertificateSettings {
 
     pub fn accept(&mut self, settings: Settings) {
         self.status = Some(settings.status);
+        self.deployment_error = settings.deployment_error;
         self.can_retry_deployment = settings.can_retry_deployment;
         self.auto_renew = settings.auto_renew;
         self.deploy = settings.deployment.is_some();

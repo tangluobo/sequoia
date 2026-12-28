@@ -464,31 +464,32 @@ impl TomatoApp {
             return;
         }
         let viewport = egui::ViewportId::from_hash_of(("data-export", &draft.id, draft.scope));
-        let size = if draft.scope {
-            [324., 96.]
-        } else {
-            [640., 480.]
-        };
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title(if draft.scope {
-                "确认"
+        let action = if draft.scope {
+            let (action, closed) = crate::native_dialog::fixed_modal(
+                ctx,
+                viewport.0,
+                "确认",
+                egui::vec2(324., 96.),
+                |ui| view::render(ui, &mut draft),
+            );
+            if closed {
+                Some(view::Action::Close)
             } else {
-                "导出向导"
+                action
+            }
+        } else {
+            let builder = egui::ViewportBuilder::default()
+                .with_title("导出向导")
+                .with_inner_size([640., 480.])
+                .with_taskbar(true)
+                .with_resizable(false)
+                .with_maximize_button(false);
+            ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+                let action = view::render(ui, &mut draft);
+                fixture::capture(ui, viewport, &draft);
+                action
             })
-            .with_inner_size(size)
-            .with_resizable(false)
-            .with_minimize_button(!draft.scope)
-            .with_maximize_button(false);
-        if !draft.scope
-            && let Some(icon) = icon()
-        {
-            builder = builder.with_icon(icon);
-        }
-        let mut action = None;
-        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-            action = view::render(ui, &mut draft);
-            fixture::capture(ui, viewport, &draft);
-        });
+        };
         match action {
             Some(view::Action::Scope(all)) => {
                 draft.all = all;
@@ -556,21 +557,4 @@ impl TomatoApp {
         }
         self.data_export = Some(draft);
     }
-}
-fn icon() -> Option<std::sync::Arc<egui::IconData>> {
-    static ICON: std::sync::OnceLock<Option<std::sync::Arc<egui::IconData>>> =
-        std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
-        let image = image::load_from_memory(include_bytes!(
-            "../../assets/images/connect/table_export.png"
-        ))
-        .ok()?
-        .into_rgba8();
-        Some(std::sync::Arc::new(egui::IconData {
-            width: image.width(),
-            height: image.height(),
-            rgba: image.into_raw(),
-        }))
-    })
-    .clone()
 }

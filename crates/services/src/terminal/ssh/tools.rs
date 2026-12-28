@@ -1,9 +1,11 @@
 //! Multiplexed SSH operations. Views submit typed requests; protocol I/O stays here.
 mod editor;
+mod gpu;
 pub mod management;
 mod sftp;
 use super::Client;
 use anyhow::{Context, Result, ensure};
+pub use gpu::GpuSample;
 pub use management::{ManagementAction, Section, Table};
 use russh::{ChannelMsg, client};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -15,6 +17,25 @@ pub(super) struct Contexts {
     pub sftp: OnceCell<Arc<russh_sftp::client::SftpSession>>,
     pub editors: editor::Editors,
 }
+
+#[derive(Debug)]
+pub(super) struct CommandFailed {
+    pub status: Option<u32>,
+    pub output: String,
+}
+
+impl std::fmt::Display for CommandFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "远端命令失败（状态 {:?}）：{}",
+            self.status, self.output
+        )
+    }
+}
+
+impl std::error::Error for CommandFailed {}
+
 impl Contexts {
     pub async fn sync_edits(&self) -> Result<Option<String>> {
         let client = self.sftp().await?;
@@ -85,6 +106,7 @@ impl Contexts {
                 let text = self.exec(&command).await?;
                 Ok(Output::Table(management::parse(section, &text)))
             }
+            Operation::MonitorGpu => Ok(Output::GpuSamples(gpu::query(self).await?)),
             Operation::Manage(action) => {
                 let command = management::command(&action)?;
                 let text = self.exec(&command).await?;
@@ -147,7 +169,10 @@ impl Contexts {
         }
     }
     pub(super) async fn exec(&self, command: &str) -> Result<String> {
-        tokio::time::timeout(Duration::from_secs(120), async {
+        self.exec_for(command, Duration::from_secs(120)).await
+    }
+    async fn exec_for(&self, command: &str, timeout: Duration) -> Result<String> {
+        tokio::time::timeout(timeout, async {
             let mut channel = self.session.channel_open_session().await?;
             channel.exec(true, command).await?;
             let mut bytes = Vec::new();
@@ -170,7 +195,13 @@ impl Contexts {
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
             ensure!(acknowledged, "远端没有确认命令执行");
-            ensure!(exit == Some(0), "远端命令失败（状态 {:?}）：{}", exit, text);
+            if exit != Some(0) {
+                return Err(CommandFailed {
+                    status: exit,
+                    output: text,
+                }
+                .into());
+            }
             ensure!(!truncated, "远端输出超过 2 MiB，请缩小查询范围");
             Ok(text)
         })

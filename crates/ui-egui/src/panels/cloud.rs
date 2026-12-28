@@ -5,7 +5,7 @@ use tomato_services::cloud::{Action, Record, certificate::renewal, certificate_d
 mod certificate_settings;
 mod notifications;
 
-pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -> Option<Intent> {
+pub fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
     let Panel::Cloud { connection, view } = &mut tab.panel else {
         return None;
     };
@@ -195,7 +195,6 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
         }
     });
     record_dialog(ui.ctx(), view, tab.busy, &mut action);
-    let command = certificate_settings::render(ui.ctx(), &connection.id, view, catalog, tab.busy);
     if let Some(record) = &view.delete {
         let record = record.clone();
         let mut remove = false;
@@ -228,9 +227,6 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
             });
         }
     }
-    if let Some(command) = command {
-        return Some(Intent::command(command));
-    }
     if !tab.busy
         && view.settings.is_none()
         && let Some(action) = action
@@ -245,6 +241,17 @@ pub fn render(ui: &mut Ui, tab: &mut Tab, catalog: &[tomato_core::Connection]) -
         }));
     }
     None
+}
+
+pub(crate) fn certificate_settings_window(
+    ctx: &egui::Context,
+    tab: &mut Tab,
+    catalog: &[tomato_core::Connection],
+) -> Option<Command> {
+    let Panel::Cloud { connection, view } = &mut tab.panel else {
+        return None;
+    };
+    certificate_settings::render(ctx, &tab.id, &connection.id, view, catalog, tab.busy)
 }
 
 fn record_dialog(ctx: &egui::Context, view: &mut State, busy: bool, action: &mut Option<Action>) {
@@ -358,7 +365,7 @@ pub(crate) fn certificate_request_window(
     let r = &mut dialog.request;
     let mut notification = Ok(notifications::Prepared::default());
     let form_height = (ctx.content_rect().height() - 160.).clamp(96., 620.);
-    crate::native_dialog::Window::new("申请 TLS 证书")
+    crate::native_dialog::Window::non_modal("申请 TLS 证书")
         .id(egui::Id::new(("certificate-request", &tab.id)))
         .default_pos(ctx.content_rect().center() - egui::vec2(280., 310.))
         .open(&mut open)

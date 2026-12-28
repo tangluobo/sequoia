@@ -208,4 +208,18 @@ impl TomatoApp {
             .ok_or_else(|| anyhow::anyhow!("请先切回当前 SSH 会话的命令提示符"))?;
         session.send_ssh_command(command, bracketed)
     }
+
+    fn send_session_diagnostic(
+        &self,
+        id: &str,
+        diagnostic: command_line::Diagnostic,
+    ) -> anyhow::Result<()> {
+        let (session, _) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(ssh_shell)
+            .ok_or_else(|| anyhow::anyhow!("请先切回当前 SSH 会话的命令提示符"))?;
+        session.run_ssh_diagnostic(diagnostic)
+    }
 }

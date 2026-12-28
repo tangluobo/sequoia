@@ -1,5 +1,5 @@
 mod cloud;
-pub(crate) use cloud::certificate_request_window;
+pub(crate) use cloud::{certificate_request_window, certificate_settings_window};
 pub(crate) mod color_transpose;
 mod converters;
 mod copy_ui;
@@ -169,7 +169,7 @@ pub fn render_with_connections(
         }
     }
     match &mut tab.panel {
-        Panel::Cloud { .. } => return cloud::render(ui, tab, catalog),
+        Panel::Cloud { .. } => return cloud::render(ui, tab),
         Panel::MessageQueue { .. } => return mq::render(ui, tab, icons),
         Panel::Mongo { .. } => return mongo::render(ui, tab),
         Panel::Sql { .. } => {

@@ -39,7 +39,7 @@ pub(super) fn render(
             .max(0.) as usize
             * columns)
             .min(indices.len());
-        let hover = EntryHover::new(ui, pane);
+        let hover = entry_hover(ui, pane);
         for (display, &index) in indices.iter().enumerate().take(last).skip(first) {
             let entry = &pane.entries[index];
             let rect = tile(display);

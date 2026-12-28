@@ -775,19 +775,13 @@ pub(super) fn render(
     ui.allocate_rect(bounds, Sense::hover());
     action
 }
-pub(super) fn options(ctx: &egui::Context, draft: &mut Draft, active: bool) {
+pub(super) fn options(ctx: &egui::Context, draft: &mut Draft) {
     if !draft.options {
         return;
     }
-    let id = egui::ViewportId::from_hash_of(("table-transfer-options", &draft.id));
-    ctx.show_viewport_immediate(
-        id,
-        egui::ViewportBuilder::default()
-            .with_title("选项")
-            .with_inner_size([398., 242.])
-            .with_resizable(false)
-            .with_active(active),
-        |ui, _| {
+    let id = egui::Id::new(("table-transfer-options", &draft.id));
+    let (_, cancelled) =
+        crate::native_dialog::fixed_modal(ctx, id, "选项", egui::vec2(398., 242.), |ui| {
             ui.style_mut().override_font_id = Some(crate::native_dialog::font(ui.ctx(), 13.));
             egui::Frame::new()
                 .fill(Color32::WHITE)
@@ -828,9 +822,8 @@ pub(super) fn options(ctx: &egui::Context, draft: &mut Draft, active: bool) {
                         }
                     });
                 });
-            if ui.input(|i| i.viewport().close_requested()) {
-                draft.options = false;
-            }
-        },
-    );
+        });
+    if cancelled {
+        draft.options = false;
+    }
 }

@@ -196,8 +196,8 @@ jobs:
           mkdir "$temp/zip" "$temp/tar"
           ditto -x -k dist/*.zip "$temp/zip"
           tar -xzf dist/*.tar.gz -C "$temp/tar"
-          python3 scripts/bundle-macos.py --verify "$temp/zip"/tomato-*
-          python3 scripts/bundle-macos.py --verify "$temp/tar"/tomato-*
+          python3 scripts/bundle-macos.py --verify --target '${{ matrix.target }}' "$temp/zip"/tomato-*
+          python3 scripts/bundle-macos.py --verify --target '${{ matrix.target }}' "$temp/tar"/tomato-*
           python3 scripts/verify-macos-renderer.py "$temp/zip"/tomato-*
       - name: Verify macOS notarization tickets
         if: runner.os == 'macOS' && needs.validate.outputs.notarize == 'true'
@@ -260,13 +260,8 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.validate.outputs.version }}
-          ARTIFACT_RUN: ${{ needs.validate.outputs.artifact_run }}
         run: |
-          args=()
-          if [[ -n "$ARTIFACT_RUN" ]]; then
-            args+=(--allow-missing-macos)
-          fi
-          python3 scripts/prepare-release.py dist "$VERSION" "${args[@]}"
+          python3 scripts/prepare-release.py dist "$VERSION"
           printf 'Verified %s assets for v%s.\n' "$(wc -l < dist/SHA256SUMS.txt)" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
       - name: Create GitHub Release
         shell: bash
@@ -300,18 +295,10 @@ jobs:
           fi
           shopt -s nullglob
           dmgs=(dist/*.dmg)
-          if [[ ${#dmgs[@]} -lt 2 ]]; then
-            missing=()
-            [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-x64.dmg" ]] || missing+=(Intel)
-            [[ -f "dist/tomato-${RELEASE_TAG#v}-macos-arm64.dmg" ]] || missing+=('Apple Silicon')
-            printf '\n> 此版本缺少以下 macOS 安装包：%s。\n' "$(IFS=,; echo "${missing[*]}")" >> "$notes"
-          fi
-          if [[ ${#dmgs[@]} -gt 0 ]]; then
-            if [[ -n "$ARTIFACT_RUN" ]]; then
-              printf '\n> 复用的 macOS 安装包可能未经 Apple 公证。首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
-            elif [[ "$MACOS_NOTARIZED" != true ]]; then
-              printf '\n> macOS 安装包未经 Apple 公证。仍可将 Tomato 拖入“应用程序”，首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
-            fi
+          if [[ -n "$ARTIFACT_RUN" ]]; then
+            printf '\n> 复用的 macOS 安装包可能未经 Apple 公证。首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
+          elif [[ "$MACOS_NOTARIZED" != true ]]; then
+            printf '\n> macOS 安装包未经 Apple 公证。仍可将 Tomato 拖入“应用程序”，首次打开时 macOS 可能要求手动确认。\n' >> "$notes"
           fi
           if ! url=$(gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*-setup.exe "${dmgs[@]}" dist/*.deb dist/*.rpm dist/SHA256SUMS.txt "${flags[@]}" 2>"$RUNNER_TEMP/release-error.txt"); then
             cat "$RUNNER_TEMP/release-error.txt" >&2

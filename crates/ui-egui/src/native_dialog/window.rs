@@ -1,8 +1,8 @@
-//! Application dialogs use separate desktop windows, with embedded rendering for headless hosts.
+//! Modal dialogs live in their current viewport. Modeless dialogs use desktop windows.
 use super::placement;
 use egui::{
-    Align2, Color32, Context, Frame, Id, InnerResponse, Key, Modifiers, Pos2, Rect, Stroke, Ui,
-    Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, vec2,
+    Align2, Color32, Context, Frame, Id, InnerResponse, Key, LayerId, Modifiers, Order, Pos2, Rect,
+    Stroke, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, vec2,
 };
 
 #[cfg(all(test, windows))]
@@ -19,13 +19,15 @@ pub(crate) struct Window<'a> {
     resizable: bool,
     fit_height: bool,
     scroll: bool,
+    modal: bool,
+    anchored: bool,
 }
 
 impl<'a> Window<'a> {
     pub(crate) fn new(title: impl Into<String>) -> Self {
         let title = title.into();
         Self {
-            embedded: egui::Window::new(title.clone()),
+            embedded: egui::Window::new(title.clone()).order(Order::Foreground),
             id: Id::new(&title),
             title,
             open: None,
@@ -35,7 +37,16 @@ impl<'a> Window<'a> {
             resizable: true,
             fit_height: true,
             scroll: false,
+            modal: true,
+            anchored: false,
         }
+    }
+
+    pub(crate) fn non_modal(title: impl Into<String>) -> Self {
+        let mut window = Self::new(title);
+        window.modal = false;
+        window.embedded = window.embedded.order(Order::Middle);
+        window
     }
 
     pub(crate) fn id(mut self, id: Id) -> Self {
@@ -77,6 +88,7 @@ impl<'a> Window<'a> {
 
     pub(crate) fn anchor(mut self, align: Align2, offset: Vec2) -> Self {
         self.embedded = self.embedded.anchor(align, offset);
+        self.anchored = true;
         self
     }
 
@@ -103,18 +115,48 @@ impl<'a> Window<'a> {
     }
 
     pub(crate) fn show<R>(
-        self,
+        mut self,
         ctx: &Context,
         mut content: impl FnMut(&mut Ui) -> R,
     ) -> Option<InnerResponse<Option<R>>> {
-        if !detached(ctx) {
-            return match self.open {
-                Some(open) => self.embedded.open(open).show(ctx, content),
-                None => self.embedded.show(ctx, content),
-            };
-        }
         if self.open.as_deref() == Some(&false) {
             return None;
+        }
+        if self.modal || ctx.embed_viewports() {
+            let mut window = self.embedded;
+            if self.modal {
+                let layer = LayerId::new(Order::Foreground, self.id);
+                ctx.memory_mut(|memory| memory.set_modal_layer(layer));
+                ctx.layer_painter(layer).rect_filled(
+                    ctx.content_rect(),
+                    0,
+                    Color32::from_black_alpha(100),
+                );
+                if self.position.is_none() && !self.anchored {
+                    let size = if self.fit_height {
+                        vec2(self.size.x, 200.)
+                    } else {
+                        self.size.min(ctx.content_rect().size())
+                    };
+                    window = window.default_pos(ctx.content_rect().center() - size / 2.);
+                }
+                if let Some(open) = self.open.as_deref_mut()
+                    && ctx.memory(|memory| memory.top_modal_layer() == Some(layer))
+                    && !egui::Popup::is_any_open(ctx)
+                    && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+                {
+                    *open = false;
+                    return None;
+                }
+            }
+            let content = |ui: &mut Ui| {
+                finish_layout(ui);
+                content(ui)
+            };
+            return match self.open {
+                Some(open) => window.open(open).show(ctx, content),
+                None => window.show(ctx, content),
+            };
         }
         let fit_height = self.fit_height && !self.resizable;
         let size = if fit_height {
@@ -153,29 +195,23 @@ impl<'a> Window<'a> {
 }
 
 pub(crate) struct Modal {
-    id: Id,
     title: String,
     embedded: egui::Modal,
     width: f32,
     decorations: bool,
-    backdrop: Color32,
-    frame: Option<Frame>,
 }
 
 impl Modal {
     pub(crate) fn new(id: Id, title: impl Into<String>) -> Self {
-        Self::with_embedded(id, title, egui::Modal::new(id))
+        Self::with_embedded(title, egui::Modal::new(id))
     }
 
-    pub(crate) fn with_embedded(id: Id, title: impl Into<String>, embedded: egui::Modal) -> Self {
+    pub(crate) fn with_embedded(title: impl Into<String>, embedded: egui::Modal) -> Self {
         Self {
-            id,
             title: title.into(),
             embedded,
             width: 360.,
             decorations: true,
-            backdrop: Color32::from_black_alpha(100),
-            frame: None,
         }
     }
 
@@ -190,89 +226,109 @@ impl Modal {
     }
 
     pub(crate) fn frame(mut self, frame: Frame) -> Self {
-        self.frame = Some(frame);
         self.embedded = self.embedded.frame(frame);
         self
     }
 
     pub(crate) fn backdrop_color(mut self, color: Color32) -> Self {
-        self.backdrop = color;
         self.embedded = self.embedded.backdrop_color(color);
         self
     }
 
     pub(crate) fn show(self, ctx: &Context, mut content: impl FnMut(&mut Ui)) -> ModalResponse {
-        if !detached(ctx) {
-            return ModalResponse {
-                embedded: Some(self.embedded.show(ctx, content)),
-                native: NativeInput::default(),
-                backdrop_clicked: false,
-            };
-        }
-        let backdrop = egui::Modal::new(self.id)
-            .backdrop_color(self.backdrop)
-            .frame(Frame::NONE)
-            .show(ctx, |_| ());
-        let size = vec2(self.width, 200.);
-        let (_, input) = show_viewport(
-            ctx,
-            self.id,
-            builder(self.title, size, false, true).with_decorations(self.decorations),
-            size,
-            None,
-            |ui| {
-                self.frame
-                    .unwrap_or_else(|| frame(ui))
-                    .show(ui, &mut content)
-            },
-            true,
-        );
+        let mut close = false;
+        let response = self.embedded.show(ctx, |ui| {
+            finish_layout(ui);
+            ui.set_width(self.width.min((ctx.content_rect().width() - 24.).max(1.)));
+            if self.decorations {
+                ui.horizontal(|ui| {
+                    ui.strong(self.title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.small_button("×").on_hover_text("关闭").clicked();
+                    });
+                });
+                ui.separator();
+            }
+            content(ui);
+        });
         ModalResponse {
-            embedded: None,
-            native: input,
-            backdrop_clicked: backdrop.backdrop_response.clicked(),
+            embedded: response,
+            close,
         }
     }
 }
 
 pub(crate) struct ModalResponse {
-    embedded: Option<egui::ModalResponse<()>>,
-    native: NativeInput,
-    backdrop_clicked: bool,
+    embedded: egui::ModalResponse<()>,
+    close: bool,
 }
 
 impl ModalResponse {
+    #[cfg(test)]
+    pub(super) fn rect(&self) -> Rect {
+        self.embedded.response.rect
+    }
+
     pub(crate) fn should_close(&self) -> bool {
-        self.embedded
-            .as_ref()
-            .is_some_and(egui::ModalResponse::should_close)
-            || self.native.close_requested
-            || self.native.escape
-            || self.backdrop_clicked
+        self.close || self.embedded.should_close()
     }
 
     pub(crate) fn cancel_requested(&self) -> bool {
-        self.native.close_requested
-            || self.native.escape
-            || self.embedded.as_ref().is_some_and(|r| {
-                r.is_top_modal
-                    && r.response
-                        .ctx
-                        .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-            })
+        self.close
+            || (self.embedded.is_top_modal
+                && !self.embedded.any_popup_open
+                && self
+                    .embedded
+                    .response
+                    .ctx
+                    .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
     }
 
     pub(crate) fn enter_pressed(&self) -> bool {
-        self.native.enter
-            || self
-                .embedded
-                .as_ref()
-                .is_some_and(|r| r.is_top_modal && enter_pressed(&r.response.ctx))
+        self.embedded.is_top_modal && enter_pressed(&self.embedded.response.ctx)
     }
 }
 
-fn detached(ctx: &Context) -> bool {
-    cfg!(windows) && !ctx.embed_viewports()
+pub(crate) fn fixed_modal<T>(
+    ctx: &Context,
+    id: Id,
+    title: &str,
+    size: Vec2,
+    content: impl FnOnce(&mut Ui) -> T,
+) -> (T, bool) {
+    let response = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).constrain_to(placement::visible_window_area(ctx)))
+        .frame(Frame::NONE.fill(ctx.global_style().visuals.window_fill()))
+        .show(ctx, |ui| {
+            finish_layout(ui);
+            ui.set_width(size.x);
+            let close = ui
+                .horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.strong(title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.small_button("×").on_hover_text("关闭").clicked()
+                    })
+                    .inner
+                })
+                .inner;
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let inner = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(rect), content)
+                .inner;
+            (inner, close)
+        });
+    let cancelled = response.inner.1
+        || (response.is_top_modal
+            && !response.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)));
+    (response.inner.0, cancelled)
+}
+
+fn finish_layout(ui: &Ui) {
+    if ui.is_sizing_pass() {
+        ui.request_discard("measure modal dialog");
+    }
 }
 
 fn frame(ui: &Ui) -> Frame {
@@ -286,10 +342,10 @@ fn builder(title: String, size: Vec2, resizable: bool, close: bool) -> ViewportB
     ViewportBuilder::default()
         .with_title(title)
         .with_inner_size(size)
-        .with_taskbar(false)
+        .with_taskbar(true)
         .with_clamp_size_to_monitor_size(true)
         .with_resizable(resizable)
-        .with_minimize_button(false)
+        .with_minimize_button(true)
         .with_maximize_button(resizable)
         .with_close_button(close)
 }
@@ -297,8 +353,6 @@ fn builder(title: String, size: Vec2, resizable: bool, close: bool) -> ViewportB
 #[derive(Default)]
 struct NativeInput {
     close_requested: bool,
-    escape: bool,
-    enter: bool,
 }
 
 fn enter_pressed(ctx: &Context) -> bool {
@@ -353,7 +407,6 @@ fn show_viewport<T>(
         let area = ui.max_rect();
         ui.painter()
             .rect_filled(area, 0, ui.visuals().window_fill());
-        let popup_open = egui::Popup::is_any_open(ui.ctx());
         let rendered = ui.push_id(viewport, &mut content).inner;
         if native && fit_height {
             let needed = vec2(
@@ -366,8 +419,6 @@ fn show_viewport<T>(
             }
         }
         input.close_requested |= native && ui.input(|input| input.viewport().close_requested());
-        input.escape |= !popup_open && ui.input(|i| i.key_pressed(Key::Escape));
-        input.enter |= enter_pressed(ui.ctx());
         rendered
     });
     (rendered, input)

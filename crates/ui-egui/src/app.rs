@@ -1085,6 +1085,8 @@ fn load_fonts(ctx: &egui::Context) {
             break;
         }
     }
+    #[cfg(target_os = "macos")]
+    crate::font_assets::macos_cjk::add_fallback(&mut fonts);
     if let Ok(data) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
         fonts
             .font_data

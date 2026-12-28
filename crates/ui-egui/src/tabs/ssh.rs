@@ -157,6 +157,7 @@ pub struct Workspace {
     pub history: VecDeque<Sample>,
     pub counters: Option<Counters>,
     pub metrics: [f32; 6],
+    pub(crate) gpu: monitor::GpuMonitor,
     last_monitor: Instant,
     pending: BTreeMap<u64, Pending>,
     queued: VecDeque<(Section, Operation)>,
@@ -199,6 +200,7 @@ impl Default for Workspace {
             history: VecDeque::new(),
             counters: None,
             metrics: [0.; 6],
+            gpu: Default::default(),
             last_monitor: Instant::now() - Duration::from_secs(2),
             pending: BTreeMap::new(),
             queued: VecDeque::new(),
@@ -255,6 +257,9 @@ impl Workspace {
         let opened = self.visible.insert(section);
         self.panes.entry(section).or_default();
         self.selected_tool = Some(section);
+        if section == Section::Monitor && opened {
+            self.gpu.refresh_now();
+        }
         if was_empty {
             self.ratio = 0.6;
         }
@@ -324,6 +329,10 @@ impl Workspace {
         self.queue_images();
         self.file_status = session.status();
         while let Some(reply) = session.try_tool_reply() {
+            if self.gpu.pending == Some(reply.id) {
+                self.gpu.receive(reply.result);
+                continue;
+            }
             if reply.id == 0 {
                 let pane = self.panes.entry(Section::Files).or_default();
                 pane.status = match reply.result {
@@ -404,6 +413,7 @@ impl Workspace {
                 pane.column_selected = None;
             }
             match reply.result {
+                Ok(Output::GpuSamples(_)) => {}
                 Ok(Output::ExportReady(path, asset)) => {
                     if let Some(export) = &mut pane.export
                         && export.path == path
@@ -678,7 +688,7 @@ impl Workspace {
             }
         }
         self.poll_image_actions(session);
-        while self.pending.len() < 4 {
+        while self.pending.len() + usize::from(self.gpu.pending.is_some()) < 4 {
             let (section, operation, following) =
                 if let Some((section, operation)) = self.queued.pop_front() {
                     (section, operation, false)
@@ -787,6 +797,9 @@ impl Workspace {
                     self.panes.entry(section).or_default().status = error.to_string();
                 }
             }
+        }
+        if active && self.visible.contains(&Section::Monitor) && self.pending.len() < 4 {
+            self.gpu.poll(session);
         }
     }
     pub fn busy(&self, section: Section) -> bool {

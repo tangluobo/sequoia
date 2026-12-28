@@ -1,9 +1,69 @@
 //! Bounded, timestamped samples for the original one-hour SSH monitor.
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tomato_services::terminal::ssh::tools::GpuSample;
 
 const HISTORY_LIMIT: usize = 3600;
 const RATE_SCALE: f32 = 1_048_576.;
+
+#[derive(Default)]
+pub(crate) struct GpuMonitor {
+    pub samples: Vec<GpuSample>,
+    pub history: BTreeMap<String, VecDeque<(f64, Option<u8>)>>,
+    pub pending: Option<u64>,
+    next_poll: Option<Instant>,
+}
+
+impl GpuMonitor {
+    pub fn refresh_now(&mut self) {
+        self.next_poll = None;
+    }
+
+    pub fn poll(&mut self, session: &mut Terminal) {
+        let now = Instant::now();
+        if self.pending.is_none() && self.next_poll.is_none_or(|time| now >= time) {
+            self.pending = session.tool_request(Operation::MonitorGpu).ok();
+            self.next_poll = Some(now + Duration::from_secs(2));
+        }
+    }
+
+    pub fn receive(&mut self, result: Result<Output, String>) {
+        self.pending = None;
+        let delay = match result {
+            Ok(Output::GpuSamples(samples)) => {
+                self.history
+                    .retain(|address, _| samples.iter().any(|sample| &sample.address == address));
+                let now = timestamp();
+                for sample in &samples {
+                    let series = self.history.entry(sample.address.clone()).or_default();
+                    while series.front().is_some_and(|(t, _)| *t < now - 3600.)
+                        || series.len() >= HISTORY_LIMIT
+                    {
+                        series.pop_front();
+                    }
+                    let time = series.back().map_or(now, |(t, _)| now.max(*t));
+                    series.push_back((time, sample.utilization));
+                }
+                self.samples = samples;
+                if self.samples.is_empty() { 30 } else { 2 }
+            }
+            _ => {
+                for sample in &mut self.samples {
+                    sample.utilization = None;
+                    sample.used_vram = None;
+                    sample.temperature = None;
+                    if let Some(series) = self.history.get_mut(&sample.address)
+                        && series.back().is_some_and(|(_, value)| value.is_some())
+                    {
+                        series.push_back((timestamp(), None));
+                    }
+                }
+                10
+            }
+        };
+        self.next_poll = Some(Instant::now() + Duration::from_secs(delay));
+    }
+}
 
 pub struct Sample {
     pub values: [f32; 6],
@@ -24,17 +84,14 @@ impl Workspace {
         self.counters = None;
         self.history.clear();
         self.metrics = [0.; 6];
+        self.gpu = GpuMonitor::default();
         self.last_monitor = Instant::now() - Duration::from_secs(2);
     }
     pub(super) fn update_monitor(&mut self, text: &str) {
         let Some(current) = parse_monitor(text) else {
             return;
         };
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs_f64();
-        self.record_monitor(current, timestamp);
+        self.record_monitor(current, timestamp());
     }
     fn record_monitor(&mut self, current: Counters, timestamp: f64) {
         let mut values = [0., current.memory, 0., 0., 0., 0.];
@@ -84,6 +141,13 @@ impl Workspace {
             timestamp,
         });
     }
+}
+
+fn timestamp() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
 }
 fn parse_monitor(text: &str) -> Option<Counters> {
     let sections: Vec<_> = text.split("__SEP__").collect();

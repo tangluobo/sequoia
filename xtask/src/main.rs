@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+mod macos;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -121,13 +122,18 @@ fn main() -> Result<()> {
         fs::remove_dir_all(&resolved)?;
     }
     fs::create_dir(&stage)?;
+    let macos = host.ends_with("-apple-darwin");
     let suffix = if host.contains("windows") { ".exe" } else { "" };
-    for binary in ["tomato", "tomato-cli"] {
-        fs::copy(
-            binaries.join(format!("{binary}{suffix}")),
-            stage.join(format!("{binary}{suffix}")),
-        )
-        .with_context(|| format!("missing release binary {binary}"))?;
+    if macos {
+        macos::stage(&stage, &binaries, version)?;
+    } else {
+        for binary in ["tomato", "tomato-cli"] {
+            fs::copy(
+                binaries.join(format!("{binary}{suffix}")),
+                stage.join(format!("{binary}{suffix}")),
+            )
+            .with_context(|| format!("missing release binary {binary}"))?;
+        }
     }
     for file in [
         "README.md",
@@ -136,6 +142,7 @@ fn main() -> Result<()> {
         "docs/asset-notices.md",
         "docs/third-party/access-export-NOTICES.txt",
         "docs/third-party/data-import-NOTICES.txt",
+        "docs/third-party/tracedraw-LICENSE-MIT.txt",
         "docs/data-import.md",
         "vendor/odbc-import/README.md",
         "vendor/odbc-import/odbc.c",
@@ -206,26 +213,34 @@ fn main() -> Result<()> {
         "crates/ui-egui/assets/upstream/openjfx/NOTICE.md",
         "docs/source-inventory.json",
     ] {
-        let destination = stage.join(file);
+        let destination = if macos {
+            let Some(notice) = macos::notice_path(file) else {
+                continue;
+            };
+            stage.join(macos::NOTICES).join(notice)
+        } else {
+            stage.join(file)
+        };
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::copy(root.join(file), destination)?;
     }
-    if host.contains("apple") {
-        let contents = stage.join("Tomato.app/Contents");
-        fs::create_dir_all(contents.join("MacOS"))?;
-        fs::copy(binaries.join("tomato"), contents.join("MacOS/tomato"))?;
-        fs::write(
-            contents.join("Info.plist"),
-            format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>tomato</string><key>CFBundleIdentifier</key><string>com.tangluobo.tomato</string><key>CFBundleName</key><string>Tomato</string><key>CFBundleShortVersionString</key><string>{version}</string><key>CFBundlePackageType</key><string>APPL</string><key>NSHighResolutionCapable</key><true/></dict></plist>"
-            ),
+    if macos {
+        let font_license = "noto-sans-sc-OFL.txt";
+        fs::copy(
+            root.join("docs/third-party").join(font_license),
+            stage
+                .join(macos::NOTICES)
+                .join("third-party")
+                .join(font_license),
         )?;
         let python = std::env::var_os("PYTHON").unwrap_or_else(|| "python3".into());
         if !Command::new(python)
             .arg(root.join("scripts/bundle-macos.py"))
             .arg(&stage)
+            .arg("--target")
+            .arg(&host)
             .current_dir(&root)
             .status()?
             .success()

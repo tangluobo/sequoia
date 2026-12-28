@@ -203,6 +203,26 @@ async fn ssh_only_issuance_retries_publication_without_another_order() -> Result
     )
     .await?;
     assert!(output.contains("部署待重试"), "{output}");
+    let renewal::Output::Settings(failed_settings) = renewal::manage(
+        profile.clone(),
+        dns.id.clone(),
+        "owned.test".into(),
+        renewal::Action::Load,
+        &Control::default(),
+    )
+    .await?
+    else {
+        anyhow::bail!("expected failed deployment settings");
+    };
+    assert!(failed_settings.can_retry_deployment);
+    let reason = failed_settings
+        .deployment_error
+        .context("saved deployment error")?;
+    assert!(
+        reason.contains("部署后命令执行失败") && reason.contains("密码"),
+        "{reason}"
+    );
+    assert!(!reason.contains("fixture-stderr-secret"));
     let failed =
         assert_notification(&mut notifications, "部署失败", WebhookProvider::Feishu).await?;
     let [_, _, sent_at] = failed
@@ -278,6 +298,7 @@ async fn ssh_only_issuance_retries_publication_without_another_order() -> Result
     assert_eq!(previous.webhook_provider, Some(WebhookProvider::Feishu));
     assert_eq!(previous.message_template, INITIAL_MESSAGE);
     assert!(!previous.can_retry_deployment);
+    assert!(previous.deployment_error.is_none());
     assert!(!serde_json::to_string(&previous)?.contains("fixture-webhook-token"));
     let options = Options {
         auto_renew: false,
@@ -502,7 +523,16 @@ impl server::Handler for SshPeer {
                 std::fs::write(directory.join("owned.test.pem"), &leaf)?;
                 std::fs::write(directory.join("owned.test.key"), &key)?;
             }
-            u32::from(attempt == 0)
+            if attempt == 0 {
+                session.extended_data(
+                    id,
+                    1,
+                    b"sudo: a password is required (fixture-stderr-secret)".to_vec(),
+                )?;
+                74
+            } else {
+                0
+            }
         };
         session.channel_success(id)?;
         session.exit_status_request(id, status)?;

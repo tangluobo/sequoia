@@ -36,6 +36,10 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico"] }
 png = "=0.18.1"
 resvg = "0.45"
+tracedraw-cdr = { git = "https://github.com/tracedraw/tracedraw", rev = "b249d2f0cb1f19d9ca8bd16f18e48da2b5ec7054" }
+tracedraw-core = { git = "https://github.com/tracedraw/tracedraw", rev = "b249d2f0cb1f19d9ca8bd16f18e48da2b5ec7054" }
+tracedraw-io = { git = "https://github.com/tracedraw/tracedraw", rev = "b249d2f0cb1f19d9ca8bd16f18e48da2b5ec7054" }
+tracedraw-text = { git = "https://github.com/tracedraw/tracedraw", rev = "b249d2f0cb1f19d9ca8bd16f18e48da2b5ec7054" }
 roxmltree = "=0.20.0"
 quick-xml = { version = "0.38", features = ["serialize"] }
 axum = "0.8"

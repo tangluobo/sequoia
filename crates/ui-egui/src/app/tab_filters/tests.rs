@@ -328,9 +328,14 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
                         let authorized = headers
                             .get(axum::http::header::AUTHORIZATION)
                             .is_some_and(|key| key == expected);
+                        let command = if request["messages"][1]["content"] == "重启测试服务" {
+                            "systemctl restart fixture"
+                        } else {
+                            "du -sh *"
+                        };
                         let _ = observed.send((request, authorized));
                         axum::Json(
-                            serde_json::json!({"choices": [{"message": {"content": "du -sh *"}}]}),
+                            serde_json::json!({"choices": [{"message": {"content": command}}]}),
                         )
                     }
                 },
@@ -388,7 +393,7 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
     let side = click(&mut app, ai + egui::vec2(4., 4.));
     assert!(!app.root_modal_open());
     let model = text_position(&side, "DeepSeek fixture").expect("session model");
-    let confirm = text_position(&side, "命令确认").expect("command confirmation checkbox");
+    assert!(text_position(&side, "命令确认").is_none());
     let switch = ctx
         .read_response(egui::Id::new("ssh-ai-layout-toggle"))
         .expect("layout icon");
@@ -441,7 +446,6 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
     assert!(selected(&side));
     let input = text_position(&side, "输入需求").expect("chat composer");
     let send = text_position(&side, "发送").expect("send button");
-    assert!(confirm.x < send.x && (confirm.y - send.y).abs() < 8.);
     let history = side
         .iter()
         .find_map(|shape| match &shape.shape {
@@ -472,7 +476,6 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
         clip.top() < editor.top(),
         "clip {clip:?}, editor {editor:?}"
     );
-    assert!((0. ..24.).contains(&(confirm.x - editor.left())));
     assert!(send.y > input.y + 85.);
     assert!(footer(&side).top() - send.y < 30.);
     let ai = text_position(&side, "AI").expect("open AI entry in terminal status bar");
@@ -494,7 +497,7 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
     let send_prompt = |app: &mut TomatoApp,
                        prompt: &str,
                        model: &str,
-                       confirm: &str|
+                       confirm: Option<&str>|
      -> anyhow::Result<()> {
         let current = frame(app, vec![]);
         let input = text_position(&current, "输入需求").expect("chat composer");
@@ -515,13 +518,25 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
         assert!(authorized);
         assert_eq!(request["model"], model);
         assert_eq!(request["messages"][1]["content"], prompt);
+        let expected = if confirm.is_some() {
+            "systemctl restart fixture"
+        } else {
+            "du -sh *"
+        };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let chat = frame(app, vec![]);
-            if let Some(button) = text_position(&chat, confirm)
-                && let Some(command) = text_position(&chat, "du -sh *")
+            let button = confirm.and_then(|label| text_position(&chat, label));
+            if (button.is_some()
+                || confirm.is_none() && text_position(&chat, "没有就绪的 SSH 会话").is_some())
+                && let Some(command) = text_position(&chat, expected)
             {
-                assert!(command.y < button.y);
+                if let Some(button) = button {
+                    assert!(command.y < button.y);
+                } else {
+                    assert!(text_position(&chat, "确认执行").is_none());
+                    assert!(text_position(&chat, "确认群发至 0 个会话").is_none());
+                }
                 assert!(chat.iter().any(|shape| {
                         matches!(&shape.shape, egui::Shape::Rect(rect)
                             if rect.fill == Color32::from_rgb(225, 235, 247) && rect.rect.contains(command))
@@ -537,7 +552,13 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
         }
         Ok(())
     };
-    send_prompt(&mut app, "查看当前目录大小", "deepseek-fixture", "确认执行")?;
+    send_prompt(&mut app, "查看当前目录大小", "deepseek-fixture", None)?;
+    send_prompt(
+        &mut app,
+        "重启测试服务",
+        "deepseek-fixture",
+        Some("确认执行"),
+    )?;
     let bottom = frame(&mut app, vec![]);
     let ai = text_position(&bottom, "AI").expect("AI entry in terminal status bar");
     let closed = click(&mut app, ai + egui::vec2(4., 4.));
@@ -552,12 +573,7 @@ fn ssh_ai_keeps_single_chat_and_broadcast_chat_separate() -> anyhow::Result<()> 
     assert!(text_position(&group, "默认 · OpenAI fixture").is_some());
     assert!(text_position(&group, "SSH AI 群发").is_none());
     assert!(text_position(&group, "查看当前目录大小").is_none());
-    send_prompt(
-        &mut app,
-        "查看每台主机的目录大小",
-        "openai-fixture",
-        "确认群发至 0 个会话",
-    )?;
+    send_prompt(&mut app, "查看每台主机的目录大小", "openai-fixture", None)?;
     let closed = click(&mut app, filter);
     assert!(text_position(&closed, "AI 群发").is_none());
     assert!(text_position(&closed, "命令确认").is_none());

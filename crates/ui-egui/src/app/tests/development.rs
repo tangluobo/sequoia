@@ -30,9 +30,13 @@ impl SettingsUi {
         self.frame(app, vec![]);
     }
     fn label(&self, app: &mut TomatoApp, label: &str) -> anyhow::Result<()> {
-        self.until(app, |s| s.0.text(label).is_ok())?;
+        self.wait_for_label(app, label)?;
         self.point(app, self.0.text(label)?);
         Ok(())
+    }
+    fn wait_for_label(&self, app: &mut TomatoApp, label: &str) -> anyhow::Result<()> {
+        self.until(app, |s| s.0.text(label).is_ok())
+            .or_else(|_| self.0.text(label).map(|_| ()))
     }
     fn until(&self, app: &mut TomatoApp, condition: impl Fn(&Self) -> bool) -> anyhow::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -95,14 +99,12 @@ fn real_development_sdk_dialog_validation_cancel_save_and_selection() -> anyhow:
         ui.label(&mut app, "SDK 管理")?;
         ui.label(&mut app, "添加 SDK")?;
         ui.label(&mut app, "添加")?;
-        ui.until(&mut app, |s| {
-            s.0.text("请填写名称并选择有效的 JDK 路径").is_ok()
-        })?;
+        ui.wait_for_label(&mut app, "请填写名称并选择有效的 JDK 路径")?;
         ui.label(&mut app, "确定")?;
         ui.fill(&mut app, "SDK 名称", "fixture SDK")?;
         ui.fill(&mut app, "SDK 安装路径", &sdk.to_string_lossy())?;
         ui.label(&mut app, "添加")?;
-        ui.until(&mut app, |s| s.0.text("fixture SDK  未知版本").is_ok())?;
+        ui.wait_for_label(&mut app, "fixture SDK  未知版本")?;
         if save {
             ui.label(&mut app, "项目配置")?;
             ui.label(&mut app, "未指定 JDK")?;

@@ -62,7 +62,7 @@ fn pointer(app: &mut TomatoApp, pos: egui::Pos2, count: usize) {
 fn click(app: &mut TomatoApp, label: &str) -> anyhow::Result<()> {
     wait(app, |app| app.tabs.iter().all(|tab| !tab.busy))?;
     eprintln!("Native control: {label}");
-    let p = position(app, label, matches!(label, "主题" | "消息"))?;
+    let p = position(app, label, matches!(label, "主题" | "消息" | "取消"))?;
     pointer(app, p, 1);
     Ok(())
 }

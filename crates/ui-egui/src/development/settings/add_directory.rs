@@ -203,16 +203,11 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State, icons: &mut Icons) {
         )
     });
     let mut action = None;
-    let owner = draft
-        .focus
-        .then(|| ctx.input(|i| i.viewport().outer_rect))
-        .flatten();
     let dismissed = super::native(
         ctx,
         "development-add",
         "添加目录",
         vec2(460., 220.),
-        owner,
         |ui| {
             if busy || draft.alert.is_some() {
                 ui.disable();

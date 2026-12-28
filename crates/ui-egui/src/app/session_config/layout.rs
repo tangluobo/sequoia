@@ -86,7 +86,7 @@ pub(super) fn show(ui: &mut Ui, draft: &mut Draft, app: &TomatoApp) -> Option<bo
                             if let Some(ssh) = &mut draft.ssh
                                 && selected != SshPage::General
                             {
-                                ssh.page(ui, app);
+                                ssh.page(ui, app, &draft.tab);
                             } else {
                                 general(ui, draft, global);
                             }

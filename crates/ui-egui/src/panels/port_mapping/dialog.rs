@@ -4,48 +4,43 @@ pub(super) fn show(ctx: &egui::Context, state: &mut State, hosts: &[tomato_core:
     let mut save = false;
     let mut cancel = false;
     if let Some(editor) = &mut state.editor {
-        let viewport = egui::ViewportId::from_hash_of("port-mapping-editor");
+        let viewport = ctx.viewport_id();
         let size = egui::vec2(420., 377.);
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title(if editor.editing.is_some() {
-                "修改端口映射"
-            } else {
-                "添加端口映射"
-            })
-            .with_inner_size(size)
-            .with_resizable(false)
-            .with_minimize_button(false)
-            .with_maximize_button(false);
-        if editor.focus
-            && let Some(owner) = ctx.input(|i| i.viewport().inner_rect)
-        {
-            builder = builder.with_position(owner.center() - size * 0.5);
-        }
+        let title = if editor.editing.is_some() {
+            "修改端口映射"
+        } else {
+            "添加端口映射"
+        };
         let capture = std::env::var_os("TOMATO_UI_CAPTURE").is_some()
             && std::env::var("TOMATO_UI_PREVIEW").as_deref() == Ok("port_mapping_edit");
         if capture {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("tomato-capture-viewport"), viewport));
         }
-        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-            if capture
-                && let Some(image) = ui.input(|i| {
-                    i.events.iter().find_map(|event| match event {
-                        egui::Event::Screenshot {
-                            viewport_id, image, ..
-                        } if *viewport_id == viewport => Some(image.clone()),
-                        _ => None,
+        let (_, dismissed) = crate::native_dialog::fixed_modal(
+            ctx,
+            egui::Id::new("port-mapping-editor"),
+            title,
+            size,
+            |ui| {
+                if capture
+                    && let Some(image) = ui.input(|i| {
+                        i.events.iter().find_map(|event| match event {
+                            egui::Event::Screenshot {
+                                viewport_id, image, ..
+                            } if *viewport_id == viewport => Some(image.clone()),
+                            _ => None,
+                        })
                     })
-                })
-            {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new("tomato-capture-image"), image));
-            }
-            cancel |=
-                ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
-            let result = editor_view(ui, editor, hosts, &status);
-            save |= result.0;
-            cancel |= result.1;
-            editor.focus = false;
-        });
+                {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("tomato-capture-image"), image));
+                }
+                let result = editor_view(ui, editor, hosts, &status);
+                save |= result.0;
+                cancel |= result.1;
+                editor.focus = false;
+            },
+        );
+        cancel |= dismissed;
     }
 
     if cancel {

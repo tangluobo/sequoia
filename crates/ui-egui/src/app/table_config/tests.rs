@@ -26,11 +26,15 @@ fn actual_table_font_dialog_saves_legacy_keys_preserves_unknowns_and_cancel_does
     let bridge = crate::app::tests::native_bridge::Bridge::new(&ctx);
     bridge.frame(&ctx, vec![], |ctx| app.table_config_dialog(ctx));
     bridge.frame(&ctx, vec![], |ctx| app.table_config_dialog(ctx));
-    bridge.click(&ctx, egui::pos2(293., 25.5), |ctx| {
+    let area = ctx
+        .memory(|memory| memory.area_rect(egui::ViewportId::from_hash_of("table-config-dialog").0))
+        .expect("table settings area");
+    let origin = egui::pos2(area.left(), area.bottom() - 96.);
+    bridge.click(&ctx, origin + egui::vec2(293., 25.5), |ctx| {
         app.table_config_dialog(ctx)
     });
     assert_eq!(app.table_config.as_ref().unwrap().font.size, 18);
-    bridge.click(&ctx, egui::pos2(150., 31.), |ctx| {
+    bridge.click(&ctx, origin + egui::vec2(150., 31.), |ctx| {
         app.table_config_dialog(ctx)
     });
     let family = bridge.text("Arial")?;

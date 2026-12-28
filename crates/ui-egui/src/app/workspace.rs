@@ -104,6 +104,8 @@ impl TomatoApp {
         let mut designer_changes = Vec::new();
         let mut browser_changes = Vec::new();
         let mut browser_catalogs = Vec::new();
+        let background_terminal_deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(3);
         for tab in &mut self.tabs {
             #[cfg(windows)]
             if let Panel::Tool(tool) = &mut tab.panel
@@ -132,15 +134,13 @@ impl TomatoApp {
                 ..
             } = &mut tab.panel
             {
-                if self.section != 0 || self.active.as_deref() != Some(tab.id.as_str()) {
+                let active_terminal =
+                    self.section == 0 && self.active.as_deref() == Some(tab.id.as_str());
+                if !active_terminal {
                     view.deactivate();
                 }
                 if let Some(workspace) = &mut view.ssh {
-                    workspace.poll(
-                        session,
-                        ctx,
-                        self.section == 0 && self.active.as_deref() == Some(tab.id.as_str()),
-                    );
+                    workspace.poll(session, ctx, active_terminal);
                     while let Some(change) = workspace.file_changes.pop_front() {
                         file_changes.push((tab.id.clone(), change));
                     }
@@ -216,7 +216,17 @@ impl TomatoApp {
                 {
                     tab.error = Some(error.to_string());
                 }
-                while consumed < 64 * 1024
+                // Leave time for input and drawing when several sessions have output.
+                // Each background session still gets one chunk so a busy tab cannot
+                // starve later tabs, and the active terminal gets its own budget.
+                let terminal_deadline = if active_terminal {
+                    std::time::Instant::now() + std::time::Duration::from_millis(4)
+                } else {
+                    background_terminal_deadline
+                };
+                const TERMINAL_BYTES_PER_FRAME: usize = 64 * 1024;
+                while consumed < TERMINAL_BYTES_PER_FRAME
+                    && (consumed == 0 || std::time::Instant::now() < terminal_deadline)
                     && let Some(output) = session.try_read_output()
                 {
                     let visible = parser.screen().visible_row_id();
@@ -296,7 +306,9 @@ impl TomatoApp {
                         ctx,
                     );
                 }
-                if consumed >= 64 * 1024 {
+                if consumed >= TERMINAL_BYTES_PER_FRAME
+                    || (consumed != 0 && std::time::Instant::now() >= terminal_deadline)
+                {
                     ctx.request_repaint();
                 }
             }
@@ -1345,7 +1357,9 @@ impl TomatoApp {
                                 SettingsOutput::Updated(message) => {
                                     view.status = message;
                                     view.preserve_certificate_status = true;
-                                    view.settings = None;
+                                    if let Some(dialog) = &mut view.settings {
+                                        dialog.loading = true;
+                                    }
                                     certificates_changed = true;
                                 }
                             }

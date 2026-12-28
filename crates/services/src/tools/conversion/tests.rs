@@ -3,6 +3,160 @@ use anyhow::Result;
 use serde_json::json;
 
 #[tokio::test]
+async fn cdr_batch_exports_editable_paths_and_keeps_existing_files() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("cdr");
+    let output = root.path().join("ai");
+    std::fs::create_dir_all(source.join("nested"))?;
+    std::fs::create_dir_all(&output)?;
+    let document = cdr_document();
+    let bytes = tracedraw_cdr::write::document_to_cdr_version(&document, 13);
+    assert!(bytes.starts_with(b"RIFF"));
+    std::fs::write(source.join("nested/中文.CDR"), &bytes)?;
+    std::fs::write(source.join("existing.cdr"), &bytes)?;
+    std::fs::write(source.join("malformed.cdr"), b"invalid CDR")?;
+    std::fs::write(output.join("existing.ai"), b"previous artwork")?;
+
+    let Report::CdrToAi(report) = execute(
+        Request::CdrToAi {
+            source,
+            directory: output.clone(),
+        },
+        Control::default(),
+    )
+    .await?
+    else {
+        panic!("expected a CDR conversion report");
+    };
+    assert_eq!(
+        (report.total, report.success, report.failed, report.pages),
+        (3, 1, 2, 1)
+    );
+    assert!(
+        report
+            .details
+            .iter()
+            .any(|line| line.contains("malformed.cdr"))
+    );
+    assert_eq!(
+        std::fs::read(output.join("existing.ai"))?,
+        b"previous artwork"
+    );
+    assert!(!output.join("malformed.ai").exists());
+    assert_ai_page(&output.join("nested/中文.ai"), 100.0)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn zip_cdr_exports_each_page_in_order_and_reports_bitmap_only_pages() -> Result<()> {
+    use tracedraw_core::{Layer, Rect, Shape, ShapeKind, Size};
+
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("poster.cdr");
+    let output = root.path().join("ai");
+    let mut document = cdr_document();
+    let mut page = document.pages[0].clone();
+    page.id = document.ids_mut().page();
+    page.size = Size::new(140.0, 80.0);
+    let mut layer = Layer::new(document.ids_mut().layer(), "Second layer");
+    let mut shape = page.layers[0].shapes[0].clone();
+    shape.id = document.ids_mut().shape();
+    layer.shapes.push(shape);
+    page.layers = vec![layer];
+    document.pages.push(page);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
+    let bitmap = Shape::new(
+        document.ids_mut().shape(),
+        ShapeKind::Bitmap {
+            rect: Rect::new(2.0, 2.0, 22.0, 22.0),
+            width_px: 2,
+            height_px: 2,
+            png: png.into_inner().into(),
+            fx: None,
+        },
+    );
+    let mut page = document.pages[0].clone();
+    page.id = document.ids_mut().page();
+    page.layers = vec![Layer::new(document.ids_mut().layer(), "Bitmap layer")];
+    page.layers[0].shapes.push(bitmap.clone());
+    document.pages.push(page);
+
+    let bytes = tracedraw_cdr::write::document_to_cdr(&document);
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    std::fs::write(&source, &bytes)?;
+    let request = Request::CdrToAi {
+        source: source.clone(),
+        directory: output.clone(),
+    };
+    let Report::CdrToAi(report) = execute(request, Control::default()).await? else {
+        panic!("expected a CDR conversion report");
+    };
+    assert_eq!(
+        (report.total, report.success, report.pages, report.warnings),
+        (1, 1, 3, 1)
+    );
+    assert!(
+        report
+            .details
+            .iter()
+            .any(|line| line.contains("1 页内容未能导出"))
+    );
+    assert_ai_page(&output.join("poster.ai-pages/page-001.ai"), 100.0)?;
+    assert_ai_page(&output.join("poster.ai-pages/page-002.ai"), 140.0)?;
+    assert!(output.join("poster.ai-pages/page-003.ai").is_file());
+
+    document.pages.truncate(1);
+    document.pages[0].layers[0].shapes = vec![bitmap];
+    std::fs::write(&source, tracedraw_cdr::write::document_to_cdr(&document))?;
+    let Report::CdrToAi(report) = execute(
+        Request::CdrToAi {
+            source,
+            directory: output.clone(),
+        },
+        Control::default(),
+    )
+    .await?
+    else {
+        panic!("expected a CDR conversion report");
+    };
+    assert_eq!((report.failed, report.pages), (1, 0));
+    assert!(!output.join("poster.ai").exists());
+    Ok(())
+}
+
+fn cdr_document() -> tracedraw_core::Document {
+    use tracedraw_core::{Color, Document, Fill, Rect, Shape, ShapeKind, Size};
+
+    let mut document = Document::new("vector fixture", Size::new(100.0, 80.0));
+    let mut shape = Shape::new(
+        document.ids_mut().shape(),
+        ShapeKind::Rect {
+            rect: Rect::new(10.0, 20.0, 70.0, 60.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    shape.fill = Fill::Solid(Color::rgb8(25, 100, 200));
+    document.pages[0].layers[0].shapes.push(shape);
+    document
+}
+
+fn assert_ai_page(path: &std::path::Path, width: f64) -> Result<()> {
+    let bytes = std::fs::read(path)?;
+    let ai = std::str::from_utf8(&bytes)?;
+    assert!(ai.starts_with("%!PS-Adobe-3.0\n"));
+    assert!(ai.contains("%%AI8_CreatorVersion: 8.0\n"));
+    assert!(ai.contains("%AI5_BeginLayer\n"));
+    let page = tracedraw_io::eps_import::parse(&bytes, &mut Default::default())
+        .map_err(anyhow::Error::msg)?;
+    assert!(page.more_pages.is_empty());
+    assert!((page.size.width - width).abs() < 0.5, "{:?}", page.size);
+    assert!(!page.shapes.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn recursive_svg_batch_keeps_relative_names_continues_after_failure_and_preserves_old_output()
 -> Result<()> {
     let root = tempfile::tempdir()?;

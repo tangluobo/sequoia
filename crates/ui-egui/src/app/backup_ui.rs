@@ -226,6 +226,7 @@ impl TomatoApp {
                 "新建备份"
             })
             .with_inner_size(size)
+            .with_taskbar(true)
             .with_min_inner_size(size)
             .with_resizable(true);
         if preview::active() {

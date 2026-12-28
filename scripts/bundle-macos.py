@@ -1,4 +1,4 @@
-"""Bundle and verify the macOS ODBC runtime beside the portable executables and app."""
+"""Bundle and verify the macOS ODBC runtime for the portable CLI and the app."""
 
 import argparse
 import json
@@ -8,6 +8,8 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
+
+ARCHITECTURES = {"x86_64-apple-darwin": "x86_64", "aarch64-apple-darwin": "arm64"}
 
 
 def run(*args: str | Path) -> str:
@@ -52,7 +54,7 @@ def bundle_runtime(stage: Path) -> None:
     install_name_tool = llvm_tool if llvm_tool.is_file() else "install_name_tool"
     formulae: dict[str, Path] = {}
     for executables, directory in [
-        ([stage / "tomato", stage / "tomato-cli"], stage / "lib"),
+        ([stage / "tomato-cli"], stage / "lib"),
         ([app / "Contents/MacOS/tomato"], app / "Contents/Frameworks"),
     ]:
         directory.mkdir()
@@ -83,7 +85,8 @@ def bundle_runtime(stage: Path) -> None:
             codesign(path)
 
     # Ship the corresponding unmodified upstream source alongside the libraries.
-    notices = stage / "docs/third-party/macos-runtime"
+    resources = app / "Contents/Resources"
+    notices = resources / "Notices/third-party/macos-runtime"
     notices.mkdir(parents=True)
     descriptions = []
     for formula, prefix in sorted(formulae.items()):
@@ -103,22 +106,28 @@ def bundle_runtime(stage: Path) -> None:
         )
     notice = "macOS ODBC runtime supplied by Homebrew\n\n" + "\n".join(descriptions)
     (notices / "README.txt").write_text(notice, encoding="utf-8")
-    resources = app / "Contents/Resources"
-    resources.mkdir(exist_ok=True)
     (resources / "ODBC-SOURCES.txt").write_text(notice, encoding="utf-8")
     codesign(app)
 
 
-def verify(stage: Path) -> None:
+def verify(stage: Path, architecture: str) -> None:
+    expected = {"Tomato.app", "tomato", "tomato-cli", "lib", "README.txt"}
+    actual = {path.name for path in stage.iterdir()}
+    if actual != expected:
+        raise ValueError(f"Unexpected macOS package files: {sorted(actual ^ expected)}")
+    with (stage / "tomato").open("rb") as launcher:
+        if launcher.read(10) != b"#!/bin/sh\n":
+            raise ValueError("The portable tomato entry point must be an app launcher")
     app = stage / "Tomato.app"
     for executables, directory in [
-        ([stage / "tomato", stage / "tomato-cli"], stage / "lib"),
+        ([stage / "tomato-cli"], stage / "lib"),
         ([app / "Contents/MacOS/tomato"], app / "Contents/Frameworks"),
     ]:
         libraries = sorted(directory.glob("*.dylib"))
         if not (directory / "libodbc.2.dylib").is_file():
             raise ValueError(f"Missing bundled unixODBC in {directory}")
         for path in executables + libraries:
+            run("lipo", path, "-verify_arch", architecture)
             run("codesign", "--verify", "--strict", path)
             for dependency in imports(path, path in libraries):
                 if system_library(dependency):
@@ -133,12 +142,13 @@ def verify(stage: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path)
+    parser.add_argument("--target", choices=ARCHITECTURES, required=True)
     parser.add_argument("--verify", action="store_true", help="Verify an extracted package and start its CLI")
     args = parser.parse_args()
     stage = args.stage.resolve(strict=True)
     if not args.verify:
         bundle_runtime(stage)
-    verify(stage)
+    verify(stage, ARCHITECTURES[args.target])
     if args.verify:
         with tempfile.TemporaryDirectory() as directory:
             print(run(stage / "tomato-cli", "--config", Path(directory) / "connections.json", "self-check"))
