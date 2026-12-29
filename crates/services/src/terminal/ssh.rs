@@ -4,6 +4,7 @@ mod connect;
 pub mod forwarding;
 mod idle;
 mod logon;
+mod output;
 mod prompt;
 pub(crate) mod publish;
 pub mod tools;
@@ -40,7 +41,7 @@ enum Input {
 pub struct RemoteTerminal {
     input: mpsc::Sender<Input>,
     size: tokio::sync::watch::Sender<(u16, u16)>,
-    pub(super) output: mpsc::Receiver<Output>,
+    output: Arc<output::Buffer>,
     state: Arc<Mutex<Status>>,
     notifier: Notifier,
     task: tokio::task::JoinHandle<()>,
@@ -57,7 +58,10 @@ impl RemoteTerminal {
         let _ = (&mut self.task).await;
     }
     pub fn try_read(&mut self) -> Option<Vec<u8>> {
-        self.output.try_recv().ok().map(Output::into_bytes)
+        self.try_read_output().map(Output::into_bytes)
+    }
+    pub(super) fn try_read_output(&self) -> Option<Output> {
+        self.output.pop()
     }
     pub fn start(
         runtime: &tokio::runtime::Handle,
@@ -98,7 +102,8 @@ impl RemoteTerminal {
         let port = u16::try_from(connection.number("port"))?;
         ensure!(port > 0, "SSH 端口必须在 1–65535 之间");
         let (input, mut inputs) = mpsc::channel(32);
-        let (output_send, output) = mpsc::channel(32);
+        let output = Arc::new(output::Buffer::default());
+        let output_send = output.clone();
         let (size, size_recv) = tokio::sync::watch::channel(initial_size);
         let (requests, request_recv) = mpsc::channel(8);
         let (reply_send, replies) = mpsc::channel(8);
@@ -138,7 +143,7 @@ impl RemoteTerminal {
             {
                 let error = "SSH 连接已关闭，传输未完成";
                 *transfer = zmodem::TransferState::Failed(error.into());
-                let _ = output_send.try_send(Output::Stream(zmodem::terminal_notice(&format!(
+                let _ = output_send.try_push(Output::Stream(zmodem::terminal_notice(&format!(
                     "{}失败: {error}",
                     zmodem::direction(upload)
                 ))));
@@ -381,7 +386,7 @@ async fn run(
     connection: Connection,
     known_hosts: PathBuf,
     input: &mut mpsc::Receiver<Input>,
-    output: mpsc::Sender<Output>,
+    output: Arc<output::Buffer>,
     mut size: tokio::sync::watch::Receiver<(u16, u16)>,
     events: &Events,
     mut tools: ToolIo,
@@ -474,7 +479,7 @@ async fn run(
             },
             _=jobs.join_next(),if !jobs.is_empty()=>{},
             _=edit_timer.tick(),if contexts.editors.active() && jobs.len()<4=>{let contexts=contexts.clone();let sender=tools.replies.clone();let notifier=events.notifier.clone();jobs.spawn(async move {let result=contexts.sync_edits().await;let result=match result{Ok(None)=>return,Ok(Some(text))=>Ok(tools::Output::Done(text)),Err(error)=>Err(error)};tools::reply(&sender,0,result).await;if let Some(callback)=notifier.lock().ok().and_then(|n|n.clone()){callback();}});},
-            _=tokio::time::sleep(Duration::from_millis(50)),if transfer.has_prefix()=>{transfer.flush_text(events).await?;},
+            _=tokio::time::sleep(Duration::from_millis(50)),if transfer.has_prefix()=>{transfer.flush_text(events).await;},
             _=transfer_timer.tick(),if transfer.active()=>{if let Some(channel)=&channel && let Err(error)=transfer.tick(channel,events).await {transfer.cancel(channel,Some(format!("{error:#}")),events).await;}},
             _=idle.wait(),if startup_output.is_none()=>{
                 if let Some(data)=idle.tick()
@@ -488,7 +493,9 @@ async fn run(
             },
             _=logon.timed_out()=>{
                 logon.cancel();
-                let _ = output.try_send(Output::Stream("\r\n[SSH] 自动登录等待超时。\r\n".as_bytes().to_vec()));
+                if let Ok(true) = output.try_push(Output::Stream("\r\n[SSH] 自动登录等待超时。\r\n".as_bytes().to_vec())) {
+                    events.wake();
+                }
             },
             _=async {
                 match &startup_output {
@@ -511,7 +518,7 @@ async fn run(
                 Some(Input::PrepareUpload)=>{
                     shell_startup = None;
                     logon.cancel();
-                    transfer.prepare_upload(events).await?;
+                    transfer.prepare_upload(events).await;
                 },
                 Some(Input::Transfer(choice))=>{
                     shell_startup = None;
@@ -542,7 +549,7 @@ async fn run(
                             channel.data(&[3][..]).await?;
                         }
                     } else {
-                        transfer.flush_text(events).await?;
+                        transfer.flush_text(events).await;
                         channel.data(data.as_slice()).await?;
                     }
                 },
@@ -552,7 +559,7 @@ async fn run(
                 },
                 Some(Input::Diagnostic(diagnostic))=>{
                     if jobs.len() >= 4 || transfer.active() || logon.pending() {
-                        let _ = output.try_send(Output::Diagnostic(diagnostic_output(
+                        let _ = output.try_push(Output::Diagnostic(diagnostic_output(
                             diagnostic, Err(anyhow::anyhow!("SSH 会话正忙，请稍后重试")),
                         )));
                         events.wake();
@@ -562,9 +569,10 @@ async fn run(
                         let notifier = events.notifier.clone();
                         jobs.spawn(async move {
                             let result = contexts.exec(diagnostic.command()).await;
-                            let _ = output.send(Output::Diagnostic(diagnostic_output(diagnostic, result))).await;
-                            let callback = notifier.lock().ok().and_then(|n| n.clone());
-                            if let Some(callback) = callback { callback(); }
+                            if output.push(Output::Diagnostic(diagnostic_output(diagnostic, result))).await {
+                                let callback = notifier.lock().ok().and_then(|n| n.clone());
+                                if let Some(callback) = callback { callback(); }
+                            }
                         });
                     }
                 },

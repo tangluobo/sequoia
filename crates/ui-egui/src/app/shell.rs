@@ -1,4 +1,5 @@
 use super::*;
+use crate::item_hover::ItemHover;
 use crate::{icons, theme};
 
 const MODULES: &[(&str, &str)] = &[
@@ -8,6 +9,24 @@ const MODULES: &[(&str, &str)] = &[
     ("development", "开发"),
     ("settings", "设置"),
 ];
+const SERVER_ITEMS: &[(&str, &str, &str)] = &[
+    (
+        "HTTP_SERVER",
+        "HTTP服务器",
+        "HTTP 文件服务器，支持浏览器访问",
+    ),
+    (
+        "FTP_SERVER",
+        "FTP服务器",
+        "FTP 文件服务器，支持 FTP 客户端访问",
+    ),
+    (
+        "SMB_SERVER",
+        "SMB文件共享",
+        "SMB 文件共享服务器，局域网文件共享",
+    ),
+];
+const SIDEBAR_CARD_HEIGHT: f32 = 61.;
 
 fn header_divider(ui: &Ui, header: egui::Rect) {
     // JavaFX's bottom border belongs inside its 52px header. A stroke centered
@@ -315,9 +334,11 @@ impl TomatoApp {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 self.layout.nav = ui.max_rect();
                 ui.add_space(20.0);
+                let hover = ItemHover::new(ui, false);
                 for (index, (name, label)) in MODULES.iter().enumerate() {
                     if self.navigation_button(
                         ui,
+                        &hover,
                         &format!("nav/{name}.svg"),
                         label,
                         if index == 1 { 45.0 } else { 40.0 },
@@ -327,6 +348,7 @@ impl TomatoApp {
                 }
                 if self.navigation_button(
                     ui,
+                    &hover,
                     "images/connect/tree-icons/cloud-product.svg",
                     "云端协作",
                     40.0,
@@ -346,10 +368,17 @@ impl TomatoApp {
                 );
             });
     }
-    fn navigation_button(&mut self, ui: &mut Ui, icon: &str, label: &str, height: f32) -> bool {
+    fn navigation_button(
+        &mut self,
+        ui: &mut Ui,
+        hover: &ItemHover,
+        icon: &str,
+        label: &str,
+        height: f32,
+    ) -> bool {
         let (row, response) =
             ui.allocate_exact_size(egui::vec2(theme::NAV_WIDTH, height), egui::Sense::click());
-        if response.hovered() {
+        if hover.is_over(&response) {
             ui.painter().rect_filled(
                 egui::Rect::from_center_size(row.center(), egui::vec2(40.0, 40.0)),
                 8,
@@ -501,76 +530,75 @@ impl TomatoApp {
                         state.poll(ui.ctx());
                         state.sidebar(ui, &mut self.icons);
                     }
-                } else {
-                    ScrollArea::vertical().show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        if self.section == 1 {
-                            for &(kind, label, description) in TOOL_ITEMS {
-                                if !self.filter.is_empty()
-                                    && !label.to_lowercase().contains(&self.filter.to_lowercase())
-                                {
-                                    continue;
-                                }
-                                let selected =
-                                    self.active_source() == Some(format!("tool:{kind}").as_str());
-                                if self.list_card(
-                                    ui,
-                                    &icons::tool(kind),
-                                    label,
-                                    description,
-                                    selected,
-                                ) {
-                                    self.open_tool(kind, label);
-                                }
-                            }
-                        } else if self.section == 2 {
-                            for (kind, label, description) in [
-                                (
-                                    "HTTP_SERVER",
-                                    "HTTP服务器",
-                                    "HTTP 文件服务器，支持浏览器访问",
-                                ),
-                                (
-                                    "FTP_SERVER",
-                                    "FTP服务器",
-                                    "FTP 文件服务器，支持 FTP 客户端访问",
-                                ),
-                                (
-                                    "SMB_SERVER",
-                                    "SMB文件共享",
-                                    "SMB 文件共享服务器，局域网文件共享",
-                                ),
-                            ] {
-                                let selected =
-                                    self.active_source() == Some(format!("server:{kind}").as_str());
-                                if self.list_card(
-                                    ui,
-                                    icons::connection(kind),
-                                    label,
-                                    description,
-                                    selected,
-                                ) {
-                                    self.open_server(kind, label);
-                                }
-                            }
-                        }
-                    });
+                } else if matches!(self.section, 1 | 2) {
+                    self.sidebar_cards(ui);
                 }
             });
+    }
+    fn sidebar_cards(&mut self, ui: &mut Ui) {
+        let tools = self.section == 1;
+        let prefix = if tools { "tool:" } else { "server:" };
+        let filter = self.filter.to_lowercase();
+        let items: Vec<_> = if tools { TOOL_ITEMS } else { SERVER_ITEMS }
+            .iter()
+            .copied()
+            .filter(|(_, label, _)| {
+                !tools || filter.is_empty() || label.to_lowercase().contains(&filter)
+            })
+            .collect();
+        let active = self
+            .active_source()
+            .and_then(|source| source.strip_prefix(prefix));
+        let selected = items.iter().position(|(kind, _, _)| Some(*kind) == active);
+        let clicked = ScrollArea::vertical()
+            .id_salt(prefix)
+            .show_rows(ui, SIDEBAR_CARD_HEIGHT, items.len(), |ui, rows| {
+                let hover = ItemHover::new(ui, false);
+                let first = rows.start;
+                let mut clicked = None;
+                for (offset, &(kind, label, description)) in items[rows].iter().enumerate() {
+                    let icon = if tools {
+                        std::borrow::Cow::Owned(icons::tool(kind))
+                    } else {
+                        std::borrow::Cow::Borrowed(icons::connection(kind))
+                    };
+                    let active = selected == Some(first + offset);
+                    if ui
+                        .push_id(kind, |ui| {
+                            self.list_card(ui, &hover, &icon, label, description, active)
+                        })
+                        .inner
+                    {
+                        clicked = Some((kind, label));
+                    }
+                }
+                clicked
+            })
+            .inner;
+        if let Some((kind, label)) = clicked {
+            if tools {
+                self.open_tool(kind, label);
+            } else {
+                self.open_server(kind, label);
+            }
+        }
     }
     fn list_card(
         &mut self,
         ui: &mut Ui,
+        hover: &ItemHover,
         icon: &str,
         label: &str,
         description: &str,
         selected: bool,
     ) -> bool {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 61.0), egui::Sense::click());
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), SIDEBAR_CARD_HEIGHT),
+            egui::Sense::click(),
+        );
         let fill = if selected {
             Color32::from_rgb(232, 244, 255)
-        } else if response.hovered() {
+        } else if hover.is_over(&response) {
             Color32::from_gray(245)
         } else {
             Color32::WHITE
@@ -646,6 +674,7 @@ impl TomatoApp {
         }
         let mut keep_focus = response.is_pointer_button_down_on() || response.clicked();
         let return_to_connections = self.section == 4 && !self.settings.sidebar_visible;
+        let hover = ItemHover::new(ui, false);
         for index in 0..4 {
             let button = egui::Rect::from_min_size(
                 egui::pos2(button_start + index as f32 * 32.0, rect.top()),
@@ -664,7 +693,7 @@ impl TomatoApp {
             if index == 2 {
                 keep_focus |= response.is_pointer_button_down_on() || response.clicked();
             }
-            let hovered = response.hovered();
+            let hovered = hover.is_over(&response);
             if hovered {
                 ui.painter().rect_filled(
                     button,
@@ -1135,3 +1164,6 @@ fn toggle_maximized(ctx: &egui::Context) {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
 }
+
+#[cfg(test)]
+mod tests;

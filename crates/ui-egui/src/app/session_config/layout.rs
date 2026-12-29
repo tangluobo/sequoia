@@ -108,6 +108,7 @@ fn navigation(ui: &mut Ui, selected: &mut SshPage) {
         |ui| {
             ui.spacing_mut().item_spacing.y = 4.;
             let font = crate::native_dialog::font(ui.ctx(), 12.);
+            let hover = crate::item_hover::ItemHover::new(ui, false);
             for (page, label, _) in PAGES {
                 let (row, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 33.), egui::Sense::click());
@@ -126,7 +127,7 @@ fn navigation(ui: &mut Ui, selected: &mut SshPage) {
                 });
                 let fill = if active {
                     crate::theme::TREE_SELECTED
-                } else if response.hovered() || response.has_focus() {
+                } else if hover.is_over(&response) || response.has_focus() {
                     crate::theme::TREE_HOVER
                 } else {
                     Color32::TRANSPARENT

@@ -1,4 +1,5 @@
 //! Streaming ZMODEM adapter. File bytes never enter the VT parser or a full-file buffer.
+use super::output::{Buffer, STREAM_CHUNK};
 use super::{Events, Output};
 use anyhow::{Context, Result, ensure};
 use russh::{Channel, client};
@@ -10,7 +11,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc;
 use zmodem2::{Action, Event, FileInfo, Position, Receiver, Sender};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,12 +86,12 @@ pub(super) struct Bridge {
     mode: Mode,
     prefix: Vec<u8>,
     pub state: Shared,
-    output: mpsc::Sender<Output>,
+    output: Arc<Buffer>,
     last_input: Instant,
     finish_marker: u8,
 }
 impl Bridge {
-    pub fn new(state: Shared, output: mpsc::Sender<Output>) -> Self {
+    pub fn new(state: Shared, output: Arc<Buffer>) -> Self {
         Self {
             mode: Mode::Idle,
             prefix: Vec::new(),
@@ -101,16 +101,15 @@ impl Bridge {
             finish_marker: 0,
         }
     }
-    pub async fn prepare_upload(&mut self, events: &Events) -> Result<()> {
+    pub async fn prepare_upload(&mut self, events: &Events) {
         if !self.active() {
             self.mode = Mode::Choosing {
                 upload: true,
                 buffer: Vec::new(),
             };
             self.last_input = Instant::now();
-            self.announce_choice(true, events).await?;
+            self.announce_choice(true, events).await;
         }
-        Ok(())
     }
     pub fn active(&self) -> bool {
         !matches!(self.mode, Mode::Idle)
@@ -118,10 +117,9 @@ impl Bridge {
     pub fn has_prefix(&self) -> bool {
         matches!(self.mode, Mode::Idle) && !self.prefix.is_empty()
     }
-    pub async fn flush_text(&mut self, events: &Events) -> Result<()> {
-        self.normal(&self.prefix, events).await?;
+    pub async fn flush_text(&mut self, events: &Events) {
+        self.normal(&self.prefix, events).await;
         self.prefix.clear();
-        Ok(())
     }
     fn update(&self, state: TransferState, events: &Events) {
         if let Ok(mut s) = self.state.lock() {
@@ -129,7 +127,7 @@ impl Bridge {
         }
         events.wake();
     }
-    async fn announce_choice(&self, upload: bool, events: &Events) -> Result<()> {
+    async fn announce_choice(&self, upload: bool, events: &Events) {
         let (state, message) = if upload {
             (
                 TransferState::ChooseUpload,
@@ -145,13 +143,8 @@ impl Bridge {
         self.notice(message, events).await
     }
 
-    async fn notice(&self, message: &str, events: &Events) -> Result<()> {
-        self.output
-            .send(Output::Stream(terminal_notice(message)))
-            .await
-            .context("终端已关闭")?;
-        events.wake();
-        Ok(())
+    async fn notice(&self, message: &str, events: &Events) {
+        self.normal(&terminal_notice(message), events).await;
     }
 
     pub async fn cancel(
@@ -180,7 +173,7 @@ impl Bridge {
             events,
         );
         if let Some(message) = message {
-            let _ = self.notice(&message, events).await;
+            self.notice(&message, events).await;
         }
     }
     pub async fn choice(
@@ -251,7 +244,7 @@ impl Bridge {
             },
             events,
         );
-        self.notice(&message, events).await?;
+        self.notice(&message, events).await;
         self.last_input = Instant::now();
         // The detected announcement is already the peer's initial header.
         // Answer it once rather than also sending our unsolicited startup header.
@@ -321,31 +314,28 @@ impl Bridge {
             .position(|p| p == b"**\x18B00" || p == b"**\x18B01")
         {
             let upload = self.prefix[index + 5] == b'1';
-            self.normal(&self.prefix[..index], events).await?;
+            self.normal(&self.prefix[..index], events).await;
             let buffer = self.prefix.split_off(index);
             self.prefix.clear();
             self.mode = Mode::Choosing { upload, buffer };
-            self.announce_choice(upload, events).await?;
+            self.announce_choice(upload, events).await;
         } else {
             let keep = (1..=5)
                 .rev()
                 .find(|n| self.prefix.ends_with(&b"**\x18B0"[..*n]))
                 .unwrap_or(0);
             let emit = self.prefix.len() - keep;
-            self.normal(&self.prefix[..emit], events).await?;
+            self.normal(&self.prefix[..emit], events).await;
             self.prefix.drain(..emit);
         }
         Ok(())
     }
-    async fn normal(&self, data: &[u8], events: &Events) -> Result<()> {
-        for chunk in data.chunks(4096) {
-            self.output
-                .send(Output::Stream(chunk.to_vec()))
-                .await
-                .context("终端已关闭")?;
-            events.wake();
+    async fn normal(&self, data: &[u8], events: &Events) {
+        for chunk in data.chunks(STREAM_CHUNK) {
+            if self.output.push(Output::Stream(chunk.to_vec())).await {
+                events.wake();
+            }
         }
-        Ok(())
     }
     async fn protocol(
         &mut self,
@@ -542,7 +532,7 @@ impl Bridge {
                 let upload = matches!(self.mode, Mode::Sending(_));
                 self.mode = Mode::Idle;
                 self.notice(&format!("{}完成", direction(upload)), events)
-                    .await?;
+                    .await;
                 self.update(TransferState::Completed, events);
                 return Ok(());
             }

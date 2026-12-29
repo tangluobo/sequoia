@@ -131,7 +131,7 @@ impl Terminal {
     pub fn try_read_output(&mut self) -> Option<Output> {
         match &mut self.backend {
             Backend::Local(t) => t.output.try_recv().ok().map(Output::Stream),
-            Backend::Ssh(t) => t.output.try_recv().ok(),
+            Backend::Ssh(t) => t.try_read_output(),
             Backend::Tn3270(t) => t.try_read().map(Output::Stream),
             Backend::Files(_) => None,
         }

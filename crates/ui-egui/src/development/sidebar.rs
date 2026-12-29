@@ -33,12 +33,13 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut State, icons: &mut Icons) {
     egui::ScrollArea::vertical()
         .id_salt("development-projects")
         .show_rows(ui, 61., state.config.projects.len(), |ui, range| {
+            let hover = crate::item_hover::ItemHover::new(ui, false);
             for index in range {
                 let project = &state.config.projects[index];
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 61.), Sense::click());
                 let selected = state.selected == Some(index);
-                if selected || response.hovered() {
+                if selected || hover.is_over(&response) {
                     ui.painter().rect_filled(
                         rect,
                         0,

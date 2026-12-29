@@ -131,6 +131,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut State, icons: &mut Icons, height: f3
             .max_height(height)
             .auto_shrink([false, false])
             .show_rows(ui, 35., rows.len(), |ui, range| {
+                let hover = crate::item_hover::ItemHover::new(ui, false);
                 for row in range {
                     let (node, depth) = rows[row];
                     let (rect, response) =
@@ -144,7 +145,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut State, icons: &mut Icons, height: f3
                     let untracked_directory =
                         !directory && versions.changes[node.range.start].path.ends_with('/');
                     let x = rect.left() + depth as f32 * 12.;
-                    if response.hovered() {
+                    if hover.is_over(&response) {
                         ui.painter().rect_filled(rect, 0, Color32::from_gray(245));
                     }
                     if directory {

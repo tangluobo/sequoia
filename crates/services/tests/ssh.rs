@@ -14,6 +14,7 @@ enum Event {
     Auth,
     Pty(u32, u32),
     Size(u32, u32),
+    Enter,
     Closed,
 }
 #[derive(Clone)]
@@ -159,6 +160,9 @@ impl server::Handler for Handler {
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
         session.data(channel, data.to_vec())?;
+        if data == b"\r" {
+            let _ = self.events.send(Event::Enter);
+        }
         Ok(())
     }
 }
@@ -285,6 +289,43 @@ async fn rapid_enter_keys_are_echoed_in_order_on_the_interactive_channel() -> Re
                 return Ok::<_, anyhow::Error>(());
             }
             notification.notified().await;
+        }
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_enter_reaches_ssh_while_terminal_redraw_is_delayed() -> Result<()> {
+    let mut fixture = Fixture::new(None).await?;
+    let directory = tempfile::tempdir()?;
+    let mut terminal = RemoteTerminal::start(
+        &tokio::runtime::Handle::current(),
+        fixture.connection(),
+        directory.path().join("known_hosts"),
+    )?;
+    ready(&terminal).await?;
+    output(&mut terminal, b"fixture").await?;
+
+    const COUNT: usize = 96;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        // A temporarily busy renderer leaves echo unread. Key delivery must
+        // not stop after one packet per Enter fills the old 32-slot queue.
+        for _ in 0..COUNT {
+            terminal.write("\r")?;
+            fixture.event(Event::Enter).await?;
+        }
+        terminal.write("after-enter")?;
+        let mut echo = Vec::new();
+        loop {
+            while let Some(bytes) = terminal.try_read() {
+                echo.extend(bytes);
+            }
+            if let Some(prefix) = echo.strip_suffix(b"after-enter") {
+                assert_eq!(prefix, &[b'\r'; COUNT]);
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await??;

@@ -1686,7 +1686,7 @@ impl TomatoApp {
                 terminal_config::apply(&mut tab, &self.settings);
                 if let Panel::Terminal { session, .. } = &tab.panel {
                     let repaint = self.context.clone();
-                    session.on_output(move || repaint.request_repaint());
+                    session.on_output(move || repaint.request_repaint_of(egui::ViewportId::ROOT));
                 }
                 let detach_adb = matches!(&tab.panel, Panel::NativeDesktop { connection, .. }
                     if connection.kind() == "ADB" && connection.flag("fullscreen"));
@@ -2189,7 +2189,7 @@ impl TomatoApp {
                     if let Panel::Terminal { session, view, .. } = &mut tab.panel {
                         view.initial_command = Some(command);
                         let ctx = self.context.clone();
-                        session.on_output(move || ctx.request_repaint());
+                        session.on_output(move || ctx.request_repaint_of(egui::ViewportId::ROOT));
                     }
                     self.active = Some(tab.id.clone());
                     self.tabs.push(tab);
@@ -2232,7 +2232,9 @@ impl TomatoApp {
                     match started {
                         Ok(new_session) => {
                             let repaint = self.context.clone();
-                            new_session.on_output(move || repaint.request_repaint());
+                            new_session.on_output(move || {
+                                repaint.request_repaint_of(egui::ViewportId::ROOT)
+                            });
                             *session = new_session;
                             let scrollback =
                                 terminal_config::scrollback_lines(connection, &self.settings);

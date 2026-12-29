@@ -105,7 +105,7 @@ impl TomatoApp {
                 terminal_config::apply(&mut tab, &self.settings);
                 if let Panel::Terminal { session, .. } = &tab.panel {
                     let ctx = self.context.clone();
-                    session.on_output(move || ctx.request_repaint());
+                    session.on_output(move || ctx.request_repaint_of(egui::ViewportId::ROOT));
                 }
                 self.active = Some(tab.id.clone());
                 self.tabs.push(tab);
@@ -142,7 +142,7 @@ impl TomatoApp {
                         );
                     }
                     let ctx = self.context.clone();
-                    session.on_output(move || ctx.request_repaint());
+                    session.on_output(move || ctx.request_repaint_of(egui::ViewportId::ROOT));
                 }
                 self.active = Some(tab.id.clone());
                 self.tabs.push(tab);

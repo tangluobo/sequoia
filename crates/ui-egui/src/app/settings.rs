@@ -230,6 +230,7 @@ fn page_tabs(ui: &mut Ui, selected: &mut Page) {
             };
             let width = ui.available_width();
             let height = crate::native_tabs::Style::Compact.height();
+            let hover = crate::item_hover::ItemHover::new(ui, false);
             for (page, label) in [
                 (Page::System, "系统设置"),
                 (Page::Ssh, "SSH终端"),
@@ -253,7 +254,7 @@ fn page_tabs(ui: &mut Ui, selected: &mut Page) {
                 });
                 let fill = if active {
                     Color32::from_rgb(252, 255, 255)
-                } else if response.hovered() {
+                } else if hover.is_over(&response) {
                     Color32::from_gray(216)
                 } else {
                     Color32::from_gray(224)
