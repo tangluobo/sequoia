@@ -1,4 +1,6 @@
 //! JavaFX terminal's 12 px scrollbar; borrows the existing history.
+pub(super) const SCROLLBAR_WIDTH: f32 = 12.;
+
 pub(super) fn scrollbar(ui: &egui::Ui, parser: &mut vt100::Parser, track: egui::Rect) -> bool {
     let history = parser.screen().history_len();
     if history == 0 {

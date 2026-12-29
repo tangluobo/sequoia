@@ -170,12 +170,23 @@ fn render_terminal(
         let tool_rect = split_tools(ui, &mut terminal, &mut ports.ratio);
         tools::local_ports::render(ui, tool_rect, ports, icons);
     }
-    if !standalone && !alternate && parser.screen().history_len() > 0 {
+    let scrollbar_visible = !standalone && !alternate && parser.screen().history_len() > 0;
+    // Keep the PTY columns stable when the first row scrolls out of view or
+    // the shell switches screens. Otherwise Readline receives SIGWINCH while typing.
+    let reserve_scrollbar = scrollbar_visible
+        || (!standalone && connection.kind() == "SSH" && parser.screen().scrollback_limit() > 0);
+    let pty_width = terminal.width()
+        - if reserve_scrollbar {
+            viewport::SCROLLBAR_WIDTH
+        } else {
+            0.
+        };
+    if scrollbar_visible {
         let track = egui::Rect::from_min_max(
-            egui::pos2(terminal.right() - 12., terminal.top()),
+            egui::pos2(terminal.right() - viewport::SCROLLBAR_WIDTH, terminal.top()),
             terminal.max,
         );
-        terminal.max.x -= 12.;
+        terminal.max.x = track.left();
         let old = parser.screen().scrollback();
         if viewport::scrollbar(ui, parser, track) {
             view.focused_once = false;
@@ -216,7 +227,7 @@ fn render_terminal(
     } else {
         (
             ((terminal.height() / height) as u16).clamp(5, 200),
-            ((terminal.width() / cell_width) as u16).clamp(20, 500),
+            ((pty_width / cell_width) as u16).clamp(20, 500),
         )
     };
     if parser.screen().size() != (rows, cols) {

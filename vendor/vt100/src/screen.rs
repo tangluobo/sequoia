@@ -191,6 +191,12 @@ impl Screen {
         )
     }
 
+    /// Returns the configured history capacity of the primary screen.
+    #[must_use]
+    pub fn scrollback_limit(&self) -> usize {
+        self.grid.scrollback_len()
+    }
+
     pub(crate) fn set_scrollback(&mut self, rows: usize) {
         if let Some((first, live)) = self.alternate_history_span() {
             let top = live.saturating_sub(rows as u64).max(first);

@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn ssh_pty_dimensions_stay_put_when_scrollback_appears() -> anyhow::Result<()> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut connection = tomato_core::Connection::new("SSH");
+    connection.set("host", "127.0.0.1");
+    connection.set("port", u64::from(listener.local_addr()?.port()));
+    connection.set("username", "fixture");
+    let mut tab = crate::tabs::create_tab(connection, Some(runtime.handle()))?;
+    let context = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.families.insert(
+        egui::FontFamily::Name("java-ui".into()),
+        fonts.families[&egui::FontFamily::Proportional].clone(),
+    );
+    crate::font_assets::install(&context, fonts);
+    crate::theme::install(&context);
+    let mut icons = crate::icons::Icons::default();
+    let mut frame = |tab: &mut Tab, width| {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 500.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                render(ui, tab, &mut icons);
+            },
+        );
+        output.textures_delta.clear();
+        let Panel::Terminal { parser, .. } = &tab.panel else {
+            unreachable!()
+        };
+        parser.screen().size()
+    };
+    let initial = frame(&mut tab, 1000.);
+    let Panel::Terminal { parser, .. } = &mut tab.panel else {
+        unreachable!()
+    };
+    parser.process(&b"[fixture ~]# \r\n".repeat(usize::from(initial.0) + 1));
+    assert!(parser.screen().history_len() > 0);
+    assert_eq!(
+        frame(&mut tab, 1000.),
+        initial,
+        "first scrollback row resized the SSH terminal"
+    );
+
+    for switch in [b"\x1b[?1049h", b"\x1b[?1049l"] {
+        let Panel::Terminal { parser, .. } = &mut tab.panel else {
+            unreachable!()
+        };
+        parser.process(switch);
+        assert_eq!(frame(&mut tab, 1000.), initial);
+    }
+    let smaller = frame(&mut tab, 900.);
+    assert!(
+        smaller.1 < initial.1,
+        "actual window resize still changes columns"
+    );
+    let Panel::Terminal { parser, .. } = &mut tab.panel else {
+        unreachable!()
+    };
+    parser.set_scrollback_limit(0);
+    assert!(
+        frame(&mut tab, 900.).1 > smaller.1,
+        "disabled history frees the scrollbar width"
+    );
+    Ok(())
+}
+
+#[test]
 fn terminal_tools_divider_draws_one_pixel_and_drags_from_beside_the_line() {
     use egui::{Event, PointerButton, Pos2, RawInput, Rect, ViewportId, ViewportInfo, pos2};
 
