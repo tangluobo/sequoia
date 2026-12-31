@@ -2589,15 +2589,7 @@ impl TomatoApp {
                 view.queue_inputs(releases);
             }
             if session.status() == tomato_services::remote_desktop::Status::Ready {
-                for _ in 0..32 {
-                    let Some(input) = view.pending.front().copied() else {
-                        break;
-                    };
-                    if session.send(input).is_err() {
-                        break;
-                    }
-                    view.pending.pop_front();
-                }
+                view.flush_inputs(session);
                 if !view.pending.is_empty() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(5));
                 }

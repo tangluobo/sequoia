@@ -888,6 +888,7 @@ impl WgpuWinitRunning<'_> {
                                     .egui_input_mut()
                                     .events
                                     .push(egui::Event::Paste(contents));
+                                egui_ctx.request_repaint_of(viewport_id);
                             }
                         }
                     }
@@ -1112,6 +1113,9 @@ impl Viewport {
                 window,
                 &mut self.actions_requested,
             );
+            if self.actions_requested.contains(&ActionRequested::Paste) {
+                egui_ctx.request_repaint_of(self.ids.this);
+            }
         }
     }
 

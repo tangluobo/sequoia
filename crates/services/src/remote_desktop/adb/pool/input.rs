@@ -1,7 +1,6 @@
 //! Bounded per-view input identity and cancellation without a detached task per view.
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
-#[derive(Clone, Copy)]
 pub(in crate::remote_desktop::adb) struct Event {
     pub owner: u64,
     pub input: Option<Input>,

@@ -1,4 +1,16 @@
 use super::*;
+use std::time::{Duration, Instant};
+use tomato_services::remote_desktop::ADB_PASTE_LIMIT;
+
+const CLIPBOARD_EMPTY: &str = "未读取到剪贴板文字，请复制文字后重试";
+
+fn windows_paste_key(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key {
+        key: egui::Key::V,
+        modifiers,
+        ..
+    } if modifiers.ctrl && !modifiers.alt)
+}
 pub(super) fn render(
     ui: &mut Ui,
     connection: &mut tomato_core::Connection,
@@ -70,6 +82,7 @@ pub(super) fn render(
     let mut disconnect = false;
     let mut toggle_window = false;
     let mut pick_apk = false;
+    let mut paste = false;
     let mut key = None;
     egui::Frame::new()
         .fill(Color32::from_gray(245))
@@ -160,14 +173,10 @@ pub(super) fn render(
                                 key = Some(code);
                             }
                         }
-                        if ui
+                        paste = ui
                             .add_enabled(status == Status::Ready, egui::Button::new("粘贴"))
-                            .clicked()
-                        {
-                            view.focused = true;
-                            ui.ctx()
-                                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                        }
+                            .on_hover_text("将电脑剪贴板中的文字粘贴到设备当前输入框")
+                            .clicked();
                     });
                 });
         });
@@ -242,24 +251,44 @@ pub(super) fn render(
         );
     }
     let mut queued = Vec::new();
-    if !ui.input(|i| i.focused)
-        || ui.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|point| !rect.contains(point))
-        })
-    {
+    let outside_press = ui.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|point| !response.interact_rect.contains(point))
+    });
+    if outside_press || status != Status::Ready {
+        view.adb_paste_requested = None;
+        #[cfg(windows)]
+        {
+            view.adb_windows_clipboard = None;
+        }
+    }
+    if !ui.input(|i| i.focused) || outside_press {
         view.focused = false;
         super::keyboard::release(view, &mut |input| queued.push(input));
     }
     if let Some(_session) = session.as_ref().filter(|s| s.status() == Status::Ready) {
+        #[cfg(windows)]
+        let windows_reader = crate::tabs::desktop::windows_adb_clipboard(ui.ctx());
+        #[cfg(windows)]
+        let windows_clipboard = windows_reader.is_some();
+        #[cfg(not(windows))]
+        let windows_clipboard = false;
         if let Some(code) = key {
             queued.push(Input::AndroidKey(code));
         }
-        if response.clicked() || response.drag_started() {
+        if paste || response.clicked() || response.drag_started() {
             view.focused = true;
             response.request_focus();
+        }
+        if paste && !windows_clipboard {
+            if error.as_deref() == Some(CLIPBOARD_EMPTY) {
+                *error = None;
+            }
+            view.adb_paste_requested = Some(Instant::now());
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         let size = view.size;
         let point = |p: egui::Pos2| {
@@ -270,14 +299,74 @@ pub(super) fn render(
                     .clamp(0., f32::from(size[1].saturating_sub(1))) as u16,
             )
         };
-        let (events,overlong)=ui.input(|input|{
-            let mut overlong=false;
-            let events=input.events.iter().filter_map(|event|{
-                if matches!(event,egui::Event::Text(text)|egui::Event::Paste(text)|egui::Event::Ime(egui::ImeEvent::Commit(text)) if text.chars().take(2049).count()>2048){overlong=true;None}else{Some(event.clone())}
-            }).collect::<Vec<_>>();(events,overlong)
+        let (events, overlong) = ui.input(|input| {
+            let mut events = Vec::new();
+            let mut overlong = false;
+            for event in &input.events {
+                match event {
+                    egui::Event::Text(text)
+                    | egui::Event::Paste(text)
+                    | egui::Event::Ime(egui::ImeEvent::Commit(text))
+                        if text.chars().take(ADB_PASTE_LIMIT + 1).count() > ADB_PASTE_LIMIT =>
+                    {
+                        overlong = true;
+                    }
+                    _ => events.push(event.clone()),
+                }
+            }
+            (events, overlong)
         });
         if overlong {
-            *error = Some("ADB 每次最多粘贴 2048 字符，请分段粘贴".into());
+            view.adb_paste_requested = None;
+            *error = Some(format!(
+                "ADB 每次最多粘贴 {ADB_PASTE_LIMIT} 字符，请分段粘贴"
+            ));
+            ui.ctx().request_repaint();
+        }
+        let windows_paste = windows_clipboard
+            && (paste
+                || view.focused
+                    && events.iter().any(|event| {
+                        windows_paste_key(event)
+                            && matches!(
+                                event,
+                                egui::Event::Key {
+                                    pressed: true,
+                                    repeat: false,
+                                    ..
+                                }
+                            )
+                    }));
+        #[cfg(windows)]
+        if let Some(read_clipboard) = windows_reader {
+            use tokio::sync::oneshot::error::TryRecvError;
+            if let Some(reader) = &mut view.adb_windows_clipboard {
+                match reader.try_recv() {
+                    Ok(Ok(text)) => {
+                        view.adb_windows_clipboard = None;
+                        view.composition.clear();
+                        queued.push(Input::AdbPaste(text.into()));
+                    }
+                    Ok(Err(failure)) => {
+                        view.adb_windows_clipboard = None;
+                        *error = Some(format!("ADB 粘贴失败：{failure:#}"));
+                        ui.ctx().request_repaint();
+                    }
+                    Err(TryRecvError::Closed) => {
+                        view.adb_windows_clipboard = None;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            if windows_paste && view.adb_windows_clipboard.is_none() {
+                if error
+                    .as_deref()
+                    .is_some_and(|message| message.starts_with("ADB 粘贴失败"))
+                {
+                    *error = None;
+                }
+                view.adb_windows_clipboard = Some(read_clipboard(_session, ui.ctx()));
+            }
         }
         for event in events {
             if view.pending.len() + queued.len() > 8192 {
@@ -285,6 +374,8 @@ pub(super) fn render(
                 continue;
             }
             match event {
+                egui::Event::Paste(_) if windows_paste => {}
+                key if windows_clipboard && windows_paste_key(&key) => {}
                 egui::Event::PointerButton {
                     pos,
                     button,
@@ -334,6 +425,17 @@ pub(super) fn render(
                         wheel: if delta.y > 0. { 120 } else { -120 },
                     });
                 }
+                egui::Event::Paste(text) if view.focused || view.adb_paste_requested.is_some() => {
+                    view.adb_paste_requested = None;
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if error.as_deref() == Some(CLIPBOARD_EMPTY) {
+                        *error = None;
+                    }
+                    view.composition.clear();
+                    queued.push(Input::AdbPaste(text.into()));
+                }
                 event if view.focused => super::keyboard::handle(event, view, &mut |input| {
                     queued.push(input);
                 }),
@@ -341,6 +443,26 @@ pub(super) fn render(
             }
         }
     }
+    if let Some(started) = view.adb_paste_requested {
+        let remaining = Duration::from_secs(1).saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            view.adb_paste_requested = None;
+            *error = Some(CLIPBOARD_EMPTY.into());
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_repaint_after(remaining);
+        }
+    }
     view.queue_inputs(queued);
+    if let Some(session) = session
+        .as_ref()
+        .filter(|session| session.status() == Status::Ready)
+    {
+        view.flush_inputs(session);
+        if !view.pending.is_empty() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(5));
+        }
+    }
     None
 }

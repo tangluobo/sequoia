@@ -73,20 +73,32 @@ struct Channel {
 enum Service {
     Sync,
     Shell,
+    ShellUid(&'static [u8]),
     Png,
     Server,
     Video,
     Control,
+    Clipboard,
+    FocusedPaste,
     Remove,
 }
 impl Service {
-    async fn run(self, files: PathBuf, stream: DuplexStream) -> Result<()> {
+    async fn run(self, files: PathBuf, mut stream: DuplexStream) -> Result<()> {
         match self {
             Self::Sync => sync(files, stream).await,
             Self::Shell => shell(files, stream).await,
+            Self::ShellUid(uid) => stream.write_all(uid).await.map_err(Into::into),
             Self::Png => png(files, stream).await,
             Self::Video => scrcpy::video(files, stream).await,
             Self::Control => scrcpy::control(files, stream).await,
+            Self::Clipboard => {
+                stream.write_u8(0).await?;
+                scrcpy::control(files, stream).await
+            }
+            Self::FocusedPaste => stream
+                .write_all(b".TOMATO_FOCUSED_PASTE_OK\n")
+                .await
+                .map_err(Into::into),
             Self::Server => {
                 let _stream = stream;
                 std::future::pending().await
@@ -167,6 +179,7 @@ pub async fn serve(mut socket: TcpStream, files: PathBuf) -> Result<()> {
     let mut next = 0;
     let mut server_socket = String::new();
     let mut video_opened = false;
+    let mut clipboard_only = false;
     while let Some(event) = inbox.recv().await {
         match event {
             Event::Disconnect => break,
@@ -190,12 +203,18 @@ pub async fn serve(mut socket: TcpStream, files: PathBuf) -> Result<()> {
                         }
                         "sync:" => Service::Sync,
                         "exec:sh" => Service::Shell,
+                        "exec:id -u" if files.with_extension("root-adbd").exists() => {
+                            Service::ShellUid(b"0\n")
+                        }
+                        "exec:id -u" | "exec:su shell id -u" => Service::ShellUid(b"2000\n"),
                         name if name.contains("screencap -d 0 -p") => {
                             log(&files, &["screencap"])?;
                             Service::Png
                         }
                         name if name.contains("com.genymobile.scrcpy.Server") => {
                             let arguments: Vec<_> = name.split_whitespace().collect();
+                            clipboard_only = arguments.contains(&"video=false");
+                            video_opened = false;
                             let scid = arguments
                                 .iter()
                                 .find_map(|arg| arg.strip_prefix("scid="))
@@ -207,11 +226,24 @@ pub async fn serve(mut socket: TcpStream, files: PathBuf) -> Result<()> {
                             log(&files, &arguments)?;
                             Service::Server
                         }
+                        name if name.starts_with(
+                            "exec:uiautomator runtest /data/local/tmp/tomato-focused-paste-",
+                        ) =>
+                        {
+                            ensure!(
+                                name.ends_with(" -c org.tomato.adbpaste.FocusedPaste#testPaste -s")
+                            );
+                            log(&files, &["focused-paste"])?;
+                            Service::FocusedPaste
+                        }
                         name if name.starts_with("exec:rm -f /data/local/tmp/tomato-") => {
                             log(&files, &["remove", name.trim_start_matches("exec:rm -f ")])?;
-                            std::fs::write(files.with_extension("server-removed"), b"owned")?;
+                            if !name.contains("tomato-focused-paste-") {
+                                std::fs::write(files.with_extension("server-removed"), b"owned")?;
+                            }
                             Service::Remove
                         }
+                        name if name == server_socket && clipboard_only => Service::Clipboard,
                         name if name == server_socket && !video_opened => {
                             video_opened = true;
                             Service::Video

@@ -86,9 +86,12 @@ pub struct Pointer {
     pub hotspot: [u16; 2],
     pub rgba: Vec<u8>,
 }
-#[derive(Clone, Copy, Debug)]
+pub const ADB_PASTE_LIMIT: usize = 2048;
+
+#[derive(Clone, Debug)]
 pub enum Input {
     AndroidKey(u16),
+    AdbPaste(Arc<str>),
     ScanCode {
         code: u8,
         extended: bool,
@@ -405,6 +408,19 @@ impl DesktopSession {
     pub fn adb_video_stats(&self) -> Option<AdbVideoStats> {
         self.shared.lock().ok()?.adb_video
     }
+    #[cfg(windows)]
+    pub fn request_adb_windows_clipboard(
+        &self,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> tokio::sync::oneshot::Receiver<Result<String>> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn_blocking(move || {
+            if reply.send(adb::read_windows_clipboard()).is_ok() {
+                notify();
+            }
+        });
+        result
+    }
     pub fn adb_install_target(&self) -> Option<(AdbInstaller, &tokio::runtime::Handle)> {
         let state = self.shared.lock().ok()?;
         if state.status != Status::Ready {
@@ -452,11 +468,18 @@ impl DesktopSession {
     }
     pub fn send(&self, event: Input) -> Result<()> {
         ensure!(self.status() == Status::Ready, "远程桌面尚未连接");
+        if let Input::AdbPaste(text) = &event {
+            ensure!(self.adb.is_some(), "此粘贴操作仅支持 ADB");
+            ensure!(
+                text.chars().take(ADB_PASTE_LIMIT + 1).count() <= ADB_PASTE_LIMIT,
+                "ADB 每次最多粘贴 {ADB_PASTE_LIMIT} 字符"
+            );
+        }
         if let Some(adb) = &self.adb {
             return adb.send(event);
         }
         if let Some(sender) = &self.fast_input
-            && let RdpInputEvent::FastPath(events) = encode(event)
+            && let RdpInputEvent::FastPath(events) = encode(&event)
         {
             sender
                 .try_send(events)
@@ -661,9 +684,11 @@ fn configuration(connection: &Connection) -> Result<Config> {
         .build()
         .map(|config| config.with_legacy_security_fallback(true))
 }
-fn encode(event: Input) -> RdpInputEvent {
-    let event = match event {
-        Input::AndroidKey(_) => return RdpInputEvent::FastPath(Default::default()),
+fn encode(event: &Input) -> RdpInputEvent {
+    let event = match *event {
+        Input::AndroidKey(_) | Input::AdbPaste(_) => {
+            return RdpInputEvent::FastPath(Default::default());
+        }
         Input::Resize { width, height } => {
             return RdpInputEvent::Resize {
                 width,
@@ -748,7 +773,7 @@ async fn drive_rdp(
                     let Shared {rdp_surface,cursor_mode,..}=&mut *state;
                     if button.is_some() {cursor_mode.button(x,y);} else {cursor_mode.motion(rdp_surface,x,y,std::time::Instant::now());}
                 }
-                sender.send(encode(event)).map_err(|_| anyhow::anyhow!("RDP 会话已关闭"))?;
+                sender.send(encode(&event)).map_err(|_| anyhow::anyhow!("RDP 会话已关闭"))?;
             }, None => break },
             _ = &mut engine, if !engine_done => engine_done = true,
             event = output.recv() => {
@@ -921,7 +946,7 @@ mod tests {
     }
     #[test]
     fn input_retains_extended_keys_release_and_signed_wheel() {
-        let RdpInputEvent::FastPath(events) = encode(Input::ScanCode {
+        let RdpInputEvent::FastPath(events) = encode(&Input::ScanCode {
             code: 0x1d,
             extended: true,
             down: false,
@@ -935,7 +960,7 @@ mod tests {
                 0x1d
             )
         );
-        let RdpInputEvent::FastPath(events) = encode(Input::Pointer {
+        let RdpInputEvent::FastPath(events) = encode(&Input::Pointer {
             x: 32,
             y: 42,
             button: None,

@@ -72,8 +72,10 @@ async fn shell(files: PathBuf, stream: DuplexStream) -> Result<()> {
 
 async fn sync(files: PathBuf, mut stream: DuplexStream) -> Result<()> {
     const SERVER: &[u8] = include_bytes!("../assets/adb/scrcpy-server-v3.3.4.jar");
+    const FOCUSED_PASTE: &[u8] = include_bytes!("../assets/adb/tomato-focused-paste.jar");
     let mut received = Vec::new();
     let mut remote = String::new();
+    let mut expected = SERVER;
     loop {
         let mut id = [0; 4];
         stream.read_exact(&mut id).await?;
@@ -89,10 +91,15 @@ async fn sync(files: PathBuf, mut stream: DuplexStream) -> Result<()> {
                     remote.starts_with("/data/local/tmp/tomato-") && remote.ends_with(".jar"),
                     "unexpected remote path"
                 );
+                expected = if remote.starts_with("/data/local/tmp/tomato-focused-paste-") {
+                    FOCUSED_PASTE
+                } else {
+                    SERVER
+                };
             }
             b"DATA" => {
                 ensure!(
-                    received.len() + size <= SERVER.len(),
+                    received.len() + size <= expected.len(),
                     "unexpected jar length"
                 );
                 let offset = received.len();
@@ -100,7 +107,7 @@ async fn sync(files: PathBuf, mut stream: DuplexStream) -> Result<()> {
                 stream.read_exact(&mut received[offset..]).await?;
             }
             b"DONE" => {
-                ensure!(received == SERVER, "invalid scrcpy upload");
+                ensure!(received == expected, "invalid jar upload");
                 log(&files, &["push", &remote])?;
                 stream.write_all(b"OKAY\0\0\0\0").await?;
             }

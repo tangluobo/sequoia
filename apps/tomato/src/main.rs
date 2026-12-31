@@ -107,6 +107,8 @@ pub(crate) fn run(event_loop: Option<eframe::EventLoopBuilderHook>) -> eframe::R
 fn create_desktop(
     cc: &eframe::CreationContext<'_>,
 ) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(windows)]
+    tomato_ui_egui::enable_windows_adb_clipboard(&cc.egui_ctx);
     if let Some(state) = &cc.wgpu_render_state {
         tomato_ui_egui::configure_text_renderer(&cc.egui_ctx, state);
         tomato_ui_egui::enable_gpu_video(&cc.egui_ctx, state.target_format);

@@ -189,6 +189,42 @@ fn input_notice(shared: &Arc<Mutex<Shared>>, notifier: &Notifier, message: Strin
     }
     wake(notifier);
 }
+
+#[cfg(windows)]
+pub(super) fn read_windows_clipboard() -> Result<String> {
+    use clipboard_win::{Clipboard, Getter, formats};
+
+    let mut clipboard = Clipboard::new();
+    for _ in 0..8 {
+        if clipboard.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        clipboard = Clipboard::new();
+    }
+    let _clipboard = clipboard.context("无法打开 Windows 剪贴板")?;
+    let format = formats::CF_UNICODETEXT;
+    ensure!(
+        clipboard_win::is_format_avail(format),
+        "Windows 剪贴板没有文字"
+    );
+    ensure!(
+        clipboard_win::size(format).is_some_and(|size| size.get() <= 2 * 1024 * 1024),
+        "Windows 剪贴板文字过长"
+    );
+    let mut text = String::new();
+    formats::Unicode
+        .read_clipboard(&mut text)
+        .context("读取 Windows 剪贴板文字失败")?;
+    let text = text.replace("\r\n", "\n");
+    ensure!(!text.is_empty(), "Windows 剪贴板没有文字");
+    ensure!(
+        text.chars().take(super::ADB_PASTE_LIMIT + 1).count() <= super::ADB_PASTE_LIMIT,
+        "ADB 每次最多粘贴 {} 字符，请分段粘贴",
+        super::ADB_PASTE_LIMIT
+    );
+    Ok(text)
+}
 async fn inputs(
     transport: &native::Transport,
     input: &mut pool::Inputs,
@@ -197,6 +233,8 @@ async fn inputs(
 ) -> Result<()> {
     let mut touch = std::collections::BTreeMap::new();
     let mut control = Control::open(transport).await.ok();
+    let mut clipboard = None;
+    let mut clipboard_user = None;
     let mut pending = None;
     loop {
         let event = match pending.take() {
@@ -216,6 +254,42 @@ async fn inputs(
         };
         let args: Vec<String> = match event {
             Input::AndroidKey(code) => vec!["keyevent".into(), code.to_string()],
+            Input::AdbPaste(text) => {
+                if text.is_empty() {
+                    continue;
+                }
+                let user = match clipboard_user {
+                    Some(user) => user,
+                    None => *clipboard_user.insert(scrcpy::android_user(transport).await),
+                };
+                if user != scrcpy::AndroidUser::Shell
+                    && text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+                    && !text.contains("%s")
+                {
+                    vec!["text".into(), text.replace(' ', "%s")]
+                } else {
+                    let result = async {
+                        if clipboard.is_none() {
+                            clipboard = Some(scrcpy::Session::clipboard(transport, user).await?);
+                        }
+                        clipboard
+                            .as_mut()
+                            .context("设备剪贴板未连接")?
+                            .paste(&text)
+                            .await
+                    }
+                    .await;
+                    let notice = match result {
+                        Ok(notice) => notice.into(),
+                        Err(error) => {
+                            clipboard = None;
+                            format!("ADB 粘贴失败：{error:#}")
+                        }
+                    };
+                    input_notice(shared, notifier, notice);
+                    continue;
+                }
+            }
             Input::ScanCode {
                 code,
                 extended,

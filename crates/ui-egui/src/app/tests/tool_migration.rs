@@ -581,6 +581,7 @@ fn actual_adb_tab_draws_device_sends_click_tab_and_text_and_releases_search_focu
     Store::default().save(&config)?;
     let original = std::fs::read(&config)?;
     let exe = adb_peer::Fixture::start(directory.path())?;
+    std::fs::write(exe.with_extension("root-adbd"), b"owned root fixture")?;
     let mut app = app(directory.path())?;
     let ctx = app.context.clone();
     let bridge = super::native_bridge::Bridge::new(&ctx);
@@ -661,12 +662,87 @@ fn actual_adb_tab_draws_device_sends_click_tab_and_text_and_releases_search_focu
         &mut app,
         vec![egui::Event::Text("native-typed".into())],
     );
+    draw(&bridge, &mut app, vec![]);
+    let toolbar = bridge.text("流畅视频")?;
+    let scroll_toolbar = |delta| {
+        vec![
+            egui::Event::PointerMoved(toolbar),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(delta, 0.),
+                phase: egui::TouchPhase::Move,
+                modifiers: Default::default(),
+            },
+        ]
+    };
+    draw(&bridge, &mut app, scroll_toolbar(-2000.));
+    for _ in 0..12 {
+        draw(&bridge, &mut app, vec![]);
+    }
+    const PNG_CLIPBOARD: &str = "https://example.invalid/adb-paste";
+    #[cfg(windows)]
+    crate::tabs::desktop::set_windows_adb_clipboard(&ctx, |_, _| {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        reply.send(Ok(PNG_CLIPBOARD.into())).unwrap();
+        result
+    });
+    let paste_button = bridge.text("粘贴")?;
+    for pressed in [true, false] {
+        let output = draw(
+            &bridge,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(paste_button),
+                egui::Event::PointerButton {
+                    pos: paste_button,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        if !pressed {
+            assert_eq!(
+                output.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::RequestPaste)),
+                !cfg!(windows),
+            );
+        }
+    }
+    let Panel::NativeDesktop { view, .. } = &mut app.tabs[0].panel else {
+        anyhow::bail!("Missing ADB view");
+    };
+    view.focused = false;
+    #[cfg(not(windows))]
+    draw(
+        &bridge,
+        &mut app,
+        vec![egui::Event::Paste(PNG_CLIPBOARD.into())],
+    );
     let log = exe.with_extension("commands.jsonl");
+    let input_log = exe.with_extension("scrcpy-input.jsonl");
     let start = Instant::now();
     loop {
         draw(&bridge, &mut app, vec![]);
         let text = std::fs::read_to_string(&log)?;
-        if text.contains("native-typed") && text.contains("'keyevent' '61'") {
+        let pasted = std::fs::read_to_string(&input_log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Vec<u8>>(line).ok())
+            .any(|packet| {
+                packet.starts_with(&[9, 0, 0, 0, 0, 0, 0, 0, 1, 0])
+                    && packet.get(14..) == Some(PNG_CLIPBOARD.as_bytes())
+            });
+        if text.contains("native-typed")
+            && text.contains("'keyevent' '61'")
+            && text.contains("video=false")
+            && text.lines().any(|line| line == r#"["focused-paste"]"#)
+            && matches!(&app.tabs[0].panel, Panel::NativeDesktop { session: Some(session), .. }
+                if session.desktop_name() == "已向 Android 输入框执行粘贴")
+            && pasted
+        {
             assert!(
                 (47..=49).any(|x| (31..=33).any(|y| text.contains(&format!("'tap' '{x}' '{y}'")))),
                 "Expected a center tap within one device pixel; commands: {text}"
@@ -679,14 +755,7 @@ fn actual_adb_tab_draws_device_sends_click_tab_and_text_and_releases_search_focu
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    draw(&bridge, &mut app, vec![egui::Event::Text("中".into())]);
-    for _ in 0..10 {
-        draw(&bridge, &mut app, vec![]);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        matches!(&app.tabs[0].panel,Panel::NativeDesktop{session:Some(session),..} if session.status()==tomato_services::remote_desktop::Status::Ready)
-    );
+    let clipboard_before_search = std::fs::read(&input_log)?;
     let search = egui::pos2(
         app.layout.sidebar.left() + 80.,
         app.layout.header.bottom() + 16.,
@@ -709,15 +778,23 @@ fn actual_adb_tab_draws_device_sends_click_tab_and_text_and_releases_search_focu
     draw(
         &bridge,
         &mut app,
-        vec![egui::Event::Text("must-not-reach".into())],
+        vec![
+            egui::Event::Text("must-not-reach".into()),
+            egui::Event::Paste("must-not-reach-from-clipboard".into()),
+        ],
     );
     for _ in 0..15 {
         draw(&bridge, &mut app, vec![]);
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!std::fs::read_to_string(log)?.contains("must-not-reach"));
+    assert_eq!(std::fs::read(&input_log)?, clipboard_before_search);
     assert_eq!(std::fs::read(config)?, original);
     crate::enable_gpu_video(&app.context, egui_wgpu::wgpu::TextureFormat::Bgra8Unorm);
+    draw(&bridge, &mut app, scroll_toolbar(2000.));
+    for _ in 0..12 {
+        draw(&bridge, &mut app, vec![]);
+    }
     click(&mut app, "流畅视频")?;
     let started = Instant::now();
     let surface = loop {
@@ -777,7 +854,6 @@ fn actual_adb_tab_draws_device_sends_click_tab_and_text_and_releases_search_focu
         &mut app,
         vec![egui::Event::PointerMoved(point + egui::vec2(20., 10.))],
     );
-    let input_log = exe.with_extension("scrcpy-input.jsonl");
     let started = Instant::now();
     loop {
         draw(&bridge, &mut app, vec![]);
@@ -810,6 +886,69 @@ fn actual_adb_tab_draws_device_sends_click_tab_and_text_and_releases_search_focu
             modifiers: Default::default(),
         }],
     );
+    const VIDEO_CLIPBOARD: &str = "中文🙂\n第二行";
+    #[cfg(windows)]
+    {
+        crate::tabs::desktop::set_windows_adb_clipboard(&ctx, |_, _| {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            reply.send(Ok(VIDEO_CLIPBOARD.into())).unwrap();
+            result
+        });
+        draw(
+            &bridge,
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: Some(egui::Key::V),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+        );
+    }
+    #[cfg(not(windows))]
+    draw(
+        &bridge,
+        &mut app,
+        vec![egui::Event::Paste(VIDEO_CLIPBOARD.into())],
+    );
+    let started = Instant::now();
+    loop {
+        draw(&bridge, &mut app, vec![]);
+        let bytes = std::fs::read_to_string(&input_log)?;
+        let Panel::NativeDesktop {
+            session: Some(session),
+            view,
+            ..
+        } = &app.tabs[0].panel
+        else {
+            anyhow::bail!("Missing H.264 tab after paste");
+        };
+        if let Some(packet) = bytes
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Vec<u8>>(line).ok())
+            .find(|packet| {
+                packet.first() == Some(&9) && packet.get(14..) == Some(VIDEO_CLIPBOARD.as_bytes())
+            })
+        {
+            assert_eq!(&packet[1..10], &[0, 0, 0, 0, 0, 0, 0, 1, 0]);
+            assert_eq!(
+                &packet[10..14],
+                &(VIDEO_CLIPBOARD.len() as u32).to_be_bytes()
+            );
+            if session.desktop_name() == "已向 Android 输入框执行粘贴" {
+                break;
+            }
+        }
+        anyhow::ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "scrcpy paste missing (focused: {}, status: {:?}, notice: {}): {bytes}",
+            view.focused,
+            session.status(),
+            session.desktop_name()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     click(&mut app, "高清 1920")?;
     click(&mut app, "流畅 1024")?;
     let started = Instant::now();

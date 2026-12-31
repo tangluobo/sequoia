@@ -160,9 +160,10 @@ async fn write_messages<W: AsyncWrite + Unpin>(
             event = inputs.recv() => {
                 let Some(event) = event else { return Ok(()); };
                 if enabled { flush_clipboard(write, clipboard).await?; }
+                let paste_released = matches!(event, Input::ScanCode {code:0x2f,down:false,..});
                 let bytes = keyboard.encode(event);
                 timeout(Duration::from_secs(10),write.write_all(&bytes)).await.context("VNC 输入超时")??;
-                if matches!(event, Input::ScanCode {code:0x2f,down:false,..})
+                if paste_released
                     && let Ok(mut state) = clipboard.outgoing.lock()
                     && state.waiting_keyup
                 { state.waiting_keyup=false; state.busy=false; }

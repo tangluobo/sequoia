@@ -460,15 +460,7 @@ pub(super) fn render(ui: &mut Ui, tab: &mut Tab) -> Option<Intent> {
         view.queue_inputs(outgoing);
         // Preserve ordering and retry under backpressure instead of silently losing
         // the end of a paste (or a key-up) when the protocol queue fills.
-        for _ in 0..32 {
-            let Some(event) = view.pending.front().copied() else {
-                break;
-            };
-            if session.send(event).is_err() {
-                break;
-            }
-            view.pending.pop_front();
-        }
+        view.flush_inputs(session);
         // Run the socket writer in this input frame; don't wait for another UI tick.
         session.poll();
         if !view.pending.is_empty() {

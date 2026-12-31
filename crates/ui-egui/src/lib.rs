@@ -22,3 +22,5 @@ mod gpu_rdp;
 mod gpu_video;
 pub use gpu_rdp::enable_gpu_rdp;
 pub use gpu_video::enable_gpu_video;
+#[cfg(windows)]
+pub use tabs::desktop::enable_windows_adb_clipboard;

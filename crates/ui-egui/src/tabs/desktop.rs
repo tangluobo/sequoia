@@ -1,10 +1,40 @@
 pub(crate) mod apk;
 mod window;
 pub use window::Window;
+
+#[cfg(windows)]
+pub(crate) type WindowsAdbClipboard = fn(
+    &tomato_services::remote_desktop::DesktopSession,
+    &egui::Context,
+) -> tokio::sync::oneshot::Receiver<anyhow::Result<String>>;
+
+#[cfg(windows)]
+pub(crate) fn set_windows_adb_clipboard(ctx: &egui::Context, read: WindowsAdbClipboard) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("windows-adb-clipboard"), read));
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_adb_clipboard(ctx: &egui::Context) -> Option<WindowsAdbClipboard> {
+    ctx.data(|data| data.get_temp(egui::Id::new("windows-adb-clipboard")))
+}
+
+#[cfg(windows)]
+pub fn enable_windows_adb_clipboard(ctx: &egui::Context) {
+    set_windows_adb_clipboard(ctx, |session, ctx| {
+        let ctx = ctx.clone();
+        let viewport = ctx.viewport_id();
+        session.request_adb_windows_clipboard(move || ctx.request_repaint_of(viewport))
+    });
+}
+
 #[derive(Default)]
 pub struct DesktopView {
     pub window: Option<Box<Window>>,
     pub(crate) apk_install: apk::Install,
+    pub(crate) adb_paste_requested: Option<std::time::Instant>,
+    #[cfg(windows)]
+    pub(crate) adb_windows_clipboard:
+        Option<tokio::sync::oneshot::Receiver<anyhow::Result<String>>>,
     pub texture: Option<egui::TextureHandle>,
     pub(crate) rdp_texture: Option<crate::gpu_rdp::Texture>,
     pub(crate) video: Option<crate::gpu_video::Video>,
@@ -67,6 +97,21 @@ impl DesktopView {
             } else {
                 self.pending.push_back(input);
             }
+        }
+    }
+
+    pub(crate) fn flush_inputs(
+        &mut self,
+        session: &tomato_services::remote_desktop::DesktopSession,
+    ) {
+        for _ in 0..32 {
+            let Some(input) = self.pending.front().cloned() else {
+                break;
+            };
+            if session.send(input).is_err() {
+                break;
+            }
+            self.pending.pop_front();
         }
     }
     pub fn update_modifiers(

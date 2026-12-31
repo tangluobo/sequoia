@@ -1,5 +1,59 @@
 //! Direct scrcpy input. Gestures are sent during movement, never replayed as shell swipes on release.
 use super::*;
+
+pub(super) const CLIPBOARD_PERMISSION: &str =
+    "设备以 root 运行 ADB，且无法切换到系统 shell 用户，Android 拒绝剪贴板访问";
+
+fn paste_packet(text: &str, sequence: u64, inject_key: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(14 + text.len());
+    bytes.push(9);
+    bytes.extend_from_slice(&sequence.to_be_bytes());
+    bytes.push(u8::from(inject_key));
+    bytes.extend_from_slice(&(text.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    bytes
+}
+
+pub(super) async fn paste(
+    socket: &mut (impl tokio::io::AsyncRead + AsyncWrite + Unpin),
+    text: &str,
+    sequence: u64,
+    clipboard: &ClipboardRoute,
+) -> Result<&'static str> {
+    match clipboard {
+        ClipboardRoute::Unavailable => anyhow::bail!(CLIPBOARD_PERMISSION),
+        ClipboardRoute::Focused(transport) => {
+            set_clipboard(socket, text, sequence, false).await?;
+            if focused_paste::perform(transport).await? {
+                return Ok("已向 Android 输入框执行粘贴");
+            }
+        }
+        ClipboardRoute::Key => {}
+    }
+    set_clipboard(socket, text, sequence, true).await?;
+    Ok("Android 已响应粘贴请求")
+}
+
+async fn set_clipboard(
+    socket: &mut (impl tokio::io::AsyncRead + AsyncWrite + Unpin),
+    text: &str,
+    sequence: u64,
+    inject_key: bool,
+) -> Result<()> {
+    timeout(Duration::from_secs(3), async {
+        socket
+            .write_all(&paste_packet(text, sequence, inject_key))
+            .await?;
+        loop {
+            ensure!(socket.read_u8().await? == 1, "设备返回了无效的粘贴确认");
+            if socket.read_u64().await? == sequence {
+                return Ok(());
+            }
+        }
+    })
+    .await
+    .context("等待 Android 响应粘贴超时")?
+}
 fn key(action: u8, code: u32) -> Vec<u8> {
     let mut message = vec![0, action];
     message.extend_from_slice(&code.to_be_bytes());
@@ -33,20 +87,30 @@ fn android_key(code: u8, extended: bool) -> Option<u32> {
     })
 }
 pub(super) async fn run(
-    mut socket: impl AsyncWrite + Unpin,
+    mut socket: impl tokio::io::AsyncRead + AsyncWrite + Unpin,
     input: &mut super::super::pool::Inputs,
     shared: &Arc<Mutex<Shared>>,
     notifier: &Notifier,
+    clipboard: &ClipboardRoute,
 ) -> Result<()> {
     let mut contacts = std::collections::BTreeMap::new();
     let mut pending = None;
     let mut announced_sizes = std::collections::BTreeMap::new();
+    let mut paste_sequence = 0u64;
     loop {
         let mut event = match pending.take() {
             Some(event) => event,
-            None => match input.recv().await {
-                Some(event) => event,
-                None => return Ok(()),
+            None => tokio::select! {
+                event = input.recv() => match event {
+                    Some(event) => event,
+                    None => return Ok(()),
+                },
+                message = socket.read_u8() => {
+                    ensure!(message.context("scrcpy 控制通道已断开，请重新连接")? == 1, "设备返回了无效的控制消息");
+                    // A timed out paste can still be acknowledged after the deadline.
+                    timeout(Duration::from_secs(2), socket.read_u64()).await??;
+                    continue;
+                }
             },
         };
         let owner = event.owner;
@@ -105,6 +169,14 @@ pub(super) async fn run(
             Input::AndroidKey(code) => {
                 bytes.extend(key(0, code.into()));
                 bytes.extend(key(1, code.into()));
+            }
+            Input::AdbPaste(text) if !text.is_empty() => {
+                paste_sequence = paste_sequence.wrapping_add(1).max(1);
+                let notice = match paste(&mut socket, &text, paste_sequence, clipboard).await {
+                    Ok(notice) => notice.into(),
+                    Err(error) => format!("ADB 粘贴失败：{error:#}"),
+                };
+                input_notice(shared, notifier, notice);
             }
             Input::ScanCode {
                 code,

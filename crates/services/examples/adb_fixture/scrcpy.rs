@@ -9,6 +9,7 @@ pub async fn control(files: PathBuf, mut stream: DuplexStream) -> Result<()> {
             1 => 5,
             2 => 32,
             3 => 21,
+            9 => 14,
             _ => anyhow::bail!("Unexpected scrcpy control byte"),
         };
         let mut bytes = vec![0; size];
@@ -19,6 +20,11 @@ pub async fn control(files: PathBuf, mut stream: DuplexStream) -> Result<()> {
             ensure!(len <= 300, "Unbounded text");
             bytes.resize(5 + len, 0);
             stream.read_exact(&mut bytes[5..]).await?;
+        } else if kind == 9 {
+            let len = u32::from_be_bytes(bytes[10..14].try_into()?) as usize;
+            ensure!(len <= tomato_services::remote_desktop::ADB_PASTE_LIMIT * 4);
+            bytes.resize(14 + len, 0);
+            stream.read_exact(&mut bytes[14..]).await?;
         }
         let mut line = serde_json::to_vec(&bytes)?;
         line.push(b'\n');
@@ -27,6 +33,10 @@ pub async fn control(files: PathBuf, mut stream: DuplexStream) -> Result<()> {
             .append(true)
             .open(&log)?
             .write_all(&line)?;
+        if kind == 9 && bytes[1..9] != [0; 8] {
+            stream.write_u8(1).await?;
+            stream.write_all(&bytes[1..9]).await?;
+        }
     }
     Ok(())
 }

@@ -22,6 +22,10 @@ renderer. Queued clipboard input requests a repaint. This enables the native
 Markdown find window's event path and its opt-in framebuffer QA; normal idle
 windows add no periodic polling.
 
+The WGPU and Glow backends wake the target viewport after receiving a paste
+command and after queuing its clipboard text. This delivers toolbar pastes
+even when a remote desktop has stopped generating frames.
+
 Immediate viewport visibility also keeps root UI execution available while a
 descendant native window remains visible. The root minimized-window sleep is
 skipped in that case, so an independent RDP window does not inherit a minimized

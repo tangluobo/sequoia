@@ -8,7 +8,7 @@ pub(super) struct Encoder {
 impl Encoder {
     pub(super) fn encode(&mut self, event: Input) -> Vec<u8> {
         match event {
-            Input::AndroidKey(_) | Input::Resize { .. } => Vec::new(), // Original scales locally.
+            Input::AndroidKey(_) | Input::AdbPaste(_) | Input::Resize { .. } => Vec::new(), // Original scales locally.
             Input::ScanCode {
                 code,
                 extended,

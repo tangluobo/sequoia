@@ -128,6 +128,11 @@ async fn serve(listener: TcpListener, key: Vec<u8>, image: Vec<u8>) -> Result<()
                     match service {
                         "sync:" => {}
                         "exec:sh" => control = next,
+                        s @ ("exec:id -u" | "exec:su shell id -u") => {
+                            let uid: &[u8] = if s == "exec:id -u" { b"0\n" } else { b"2000\n" };
+                            send(&mut socket, b"WRTE", next, packet.local, uid).await?;
+                            send(&mut socket, b"CLSE", next, packet.local, &[]).await?;
+                        }
                         s if s == format!("exec:cmd package install -r -S {APK_LEN}") => {
                             apk_channel = Some(next);
                         }
@@ -135,7 +140,9 @@ async fn serve(listener: TcpListener, key: Vec<u8>, image: Vec<u8>) -> Result<()
                             send(&mut socket, b"WRTE", next, packet.local, &image).await?;
                         }
                         s if s.contains("com.genymobile.scrcpy.Server") => {
-                            assert!(s.starts_with(&format!("exec:CLASSPATH={remote_jar} ")));
+                            assert!(s.starts_with(&format!(
+                                "exec:su shell env CLASSPATH={remote_jar} "
+                            )));
                             assert!(s.contains(" video_codec=h264 "));
                             let scid = s
                                 .split_whitespace()
